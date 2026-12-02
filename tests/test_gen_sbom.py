@@ -269,6 +269,18 @@ class TestLoadLicenseText(unittest.TestCase):
         with self.assertRaises(SystemExit):
             gs.load_license_text('/no/such/path/please.txt')
 
+    def test_pipe_text_is_kept(self):
+        # The file is read once as bytes. A second open of a pipe is empty,
+        # so the text must be decoded from the bytes already read.
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, b'line one\r\nline two\n')
+        os.close(write_fd)
+        try:
+            text = gs.load_license_text(f'/dev/fd/{read_fd}')
+        finally:
+            os.close(read_fd)
+        self.assertEqual(text, 'line one\nline two\n')
+
 
 class TestDetectLicense(unittest.TestCase):
     """detect_license decides the SPDX licenseConcluded / licenseDeclared

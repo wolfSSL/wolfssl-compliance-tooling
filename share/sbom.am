@@ -58,8 +58,9 @@
 #                       detected from SBOM_LICENSE_FILE.
 #   SBOM_LICENSE_TEXT   Path to the license agreement file you received
 #                       from wolfSSL, for any LicenseRef-* used in
-#                       SBOM_LICENSE_OVERRIDE. A PDF or a text file.
-#                       Example: path/to/your-license-agreement.pdf
+#                       SBOM_LICENSE_OVERRIDE. A PDF records only the
+#                       SHA-256 of the file. A text file is copied into
+#                       the SBOM. Example: path/to/your-license-agreement.pdf
 #   SBOM_COPYRIGHT_START   First year of the copyright line.  Default: 2006.
 #   SBOM_WOLFSSL_VERSION   Version recorded for the wolfSSL dependency.  When
 #                       unset and WOLFSSL_DIR is set, it is read from that tree:

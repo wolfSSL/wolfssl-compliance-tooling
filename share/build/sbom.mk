@@ -76,7 +76,9 @@
 #                         GPL-3.0-or-later and defaults to -only.
 #   SBOM_LICENSE_TEXT     Path to the license agreement file you received
 #                         from wolfSSL, for a LicenseRef-* used in
-#                         SBOM_LICENSE_OVERRIDE. A PDF or a text file.
+#                         SBOM_LICENSE_OVERRIDE. A PDF records only the
+#                         SHA-256 of the file. A text file is copied into
+#                         the SBOM.
 #                         Example: path/to/your-license-agreement.pdf
 #   SBOM_GEN              Path to gen-sbom. Default: driver auto-discovery.
 #   GEN_SBOM              Legacy alias for SBOM_GEN.

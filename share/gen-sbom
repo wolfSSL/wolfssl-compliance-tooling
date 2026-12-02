@@ -587,11 +587,9 @@ def load_license_text(path):
         sys.exit(f"ERROR: cannot read --license-text {path}: {e}")
     if _is_pdf_agreement(path, data):
         return license_agreement_line(path, data)
-    try:
-        with open(path) as f:
-            return f.read()
-    except OSError as e:
-        sys.exit(f"ERROR: cannot read --license-text {path}: {e}")
+    # Decode the bytes already read. Opening the path again returns EOF
+    # for a pipe or for /dev/stdin, and the SBOM would record empty text.
+    return io.TextIOWrapper(io.BytesIO(data)).read()
 
 
 def build_extracted_licensing_infos(license_expr, license_text):

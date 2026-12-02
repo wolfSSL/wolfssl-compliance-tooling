@@ -58,7 +58,8 @@
 #                     inferred from LICENSE.
 #   LICENSE_TEXT <path>  The license agreement file you received from
 #                     wolfSSL, for a LicenseRef-* used in LICENSE_OVERRIDE.
-#                     A PDF or a text file. Example:
+#                     A PDF records only the SHA-256 of the file. A text
+#                     file is copied into the SBOM. Example:
 #                     path/to/your-license-agreement.pdf
 #   NO_ARTIFACT_HASH      Record a placeholder checksum. Do not pass TARGETS
 #                     or LIB with this option.
