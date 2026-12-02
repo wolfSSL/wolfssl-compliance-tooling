@@ -56,8 +56,10 @@
 #                       generator's deterministic urn:uuid.
 #   SBOM_LICENSE_OVERRIDE  SPDX expression to record instead of the licence
 #                       detected from SBOM_LICENSE_FILE.
-#   SBOM_LICENSE_TEXT   Path to licence text for any LicenseRef-* used in
-#                       SBOM_LICENSE_OVERRIDE (required by SPDX 2.3).
+#   SBOM_LICENSE_TEXT   Path to the license agreement file you received
+#                       from wolfSSL, for any LicenseRef-* used in
+#                       SBOM_LICENSE_OVERRIDE. A PDF or a text file.
+#                       Example: path/to/your-license-agreement.pdf
 #   SBOM_COPYRIGHT_START   First year of the copyright line.  Default: 2006.
 #   SBOM_WOLFSSL_VERSION   Version recorded for the wolfSSL dependency.  When
 #                       unset and WOLFSSL_DIR is set, it is read from that tree:

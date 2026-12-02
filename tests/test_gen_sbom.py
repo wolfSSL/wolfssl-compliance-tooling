@@ -12,6 +12,7 @@ parse_options_h, pkg-config) which are exercised end-to-end by the
 integration tests in .github/workflows/sbom.yml.
 """
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -1727,6 +1728,9 @@ class TestCliMutualExclusion(unittest.TestCase):
         # The error must tell the operator how to fix it; the literal
         # '--license-text' substring is the actionable hint.
         self.assertIn('--license-text', result.stderr)
+        self.assertIn('license agreement file you received from wolfSSL',
+                      result.stderr)
+        self.assertIn('path/to/your-license-agreement.pdf', result.stderr)
 
     def test_licenseref_with_license_text_is_accepted(self):
         # Positive companion to test_licenseref_without_license_text_is_rejected:
@@ -1760,6 +1764,70 @@ class TestCliMutualExclusion(unittest.TestCase):
         finally:
             os.unlink(license_text_path)
             os.unlink(lib_path)
+
+    def test_pdf_license_records_sha256_only(self):
+        # A PDF is not copied. The line is the SHA-256 of the file bytes.
+        # The directory and the file name stay out of the SBOM: a path
+        # can carry a customer name, a person, or a home directory.
+        pdf = b'%PDF-1.4\n/Customer Acme Corp\n%%EOF\n'
+        with tempfile.TemporaryDirectory() as directory:
+            folder = pathlib.Path(directory) / 'Acme Corp' / 'wei.loon'
+            folder.mkdir(parents=True)
+            agreement = folder / 'Acme-Corp-license.pdf'
+            agreement.write_bytes(pdf)
+            lib = pathlib.Path(directory) / 'libwolfssl.so'
+            lib.write_bytes(b'\x7fELF stub')
+            spdx_path = pathlib.Path(directory) / 'out.spdx.json'
+            cdx_path = pathlib.Path(directory) / 'out.cdx.json'
+            result = self._run(
+                '--name', 'wolfssl',
+                '--version', '0.0.0-test',
+                '--license-file', '/dev/null',
+                '--cdx-out', str(cdx_path),
+                '--spdx-out', str(spdx_path),
+                '--options-h', '/dev/null',
+                '--lib', str(lib),
+                '--license-override', 'LicenseRef-wolfSSL-Commercial',
+                '--license-text', str(agreement))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            digest = hashlib.sha256(pdf).hexdigest()
+            line = f"License agreement file. SHA-256: {digest}."
+            spdx = json.loads(spdx_path.read_text())
+            cdx = json.loads(cdx_path.read_text())
+            rendered = spdx_path.read_text() + cdx_path.read_text()
+        self.assertEqual(
+            spdx['hasExtractedLicensingInfos'][0]['extractedText'], line)
+        content = cdx['metadata']['component']['licenses'][0]['license']['text']['content']
+        self.assertEqual(content, line)
+        for secret in ('Acme', 'wei.loon', 'Customer', agreement.name):
+            self.assertNotIn(secret, rendered)
+
+    def test_text_license_is_copied(self):
+        body = 'Commercial terms supplied as text.\n'
+        with tempfile.NamedTemporaryFile('w', suffix='.txt',
+                                         delete=False) as f:
+            f.write(body)
+            path = f.name
+        try:
+            self.assertEqual(gs.load_license_text(path), body)
+        finally:
+            os.unlink(path)
+
+    def test_pdf_suffix_without_header_records_hash(self):
+        # A file the customer named as a PDF is recorded, not decoded.
+        data = b'not-a-real-pdf'
+        with tempfile.NamedTemporaryFile(suffix='.pdf',
+                                         delete=False) as f:
+            f.write(data)
+            path = f.name
+        try:
+            text = gs.load_license_text(path)
+        finally:
+            os.unlink(path)
+        digest = hashlib.sha256(data).hexdigest()
+        self.assertEqual(text, f"License agreement file. SHA-256: {digest}.")
+        self.assertNotIn(os.path.basename(path), text)
+        self.assertNotIn('not-a-real-pdf', text)
 
     def test_empty_lib_is_rejected(self):
         # The --lib argument is the wolfSSL component checksum source.
@@ -3451,10 +3519,10 @@ class TestWolfbootCoatContract(unittest.TestCase):
         self.assertEqual([c['name'] for c in doc['components']], ['wolfcrypt'])
         self.assertNotIn('cpe', doc['components'][0])
 
-    def test_tool_version_is_1_10(self):
+    def test_tool_version_is_1_11(self):
         doc = gs.generate_cdx(**self.BASE_KW)
         tools = doc['metadata']['tools']['components']
-        self.assertEqual(tools[0]['version'], '1.10')
+        self.assertEqual(tools[0]['version'], '1.11')
 
 
 if __name__ == '__main__':

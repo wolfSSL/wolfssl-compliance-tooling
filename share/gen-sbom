@@ -28,6 +28,10 @@ from datetime import datetime, timezone
 # shapes because dropping --dep-liboqs did not bump it, leaving vendored
 # copies indistinguishable by the only identifier the SBOM records.
 #
+# 1.11 A PDF passed to --license-text is recorded by its SHA-256 only.
+#      The pages, the directory, and the file name are not written, so a
+#      customer name in the path or in the agreement does not enter the
+#      SBOM. A text file is still copied into the SBOM.
 # 1.10 A build that defines WOLFSSL_ACCEPT_WEAK_ENTROPY is marked with
 #      `wolfssl:security:weak-entropy=permitted` and a
 #      `wolfssl:security:weak-entropy-note` warning (CycloneDX property,
@@ -67,7 +71,7 @@ from datetime import datetime, timezone
 #      -only/-or-later distinction cannot be inferred.
 # 1.2  Dropped --dep-liboqs (unversioned; see above).
 GEN_SBOM_TOOL_NAME = 'wolfssl-sbom-gen'
-GEN_SBOM_VERSION = '1.10'
+GEN_SBOM_VERSION = '1.11'
 
 _WEAK_ENTROPY_NOTE = (
     'WARNING: WOLFSSL_ACCEPT_WEAK_ENTROPY permits weak or deterministic '
@@ -545,10 +549,44 @@ def extract_license_refs(expr):
     return sorted(set(LICENSEREF_RE.findall(expr or '')))
 
 
+def license_agreement_line(path, data):
+    """One SBOM line for a license-agreement PDF.
+
+    The hash is the SHA-256 of the file bytes. The pages are not read.
+    The directory and the file name are omitted: either one can carry a
+    customer name, a person, or a home directory.
+    """
+    del path  # the path is not part of the recorded line
+    digest = hashlib.sha256(data).hexdigest()
+    return f"License agreement file. SHA-256: {digest}."
+
+
+def _is_pdf_agreement(path, data):
+    """True when --license-text points at a PDF.
+
+    The header check covers a PDF whose name does not end in .pdf. The
+    suffix covers a file the customer named as a PDF.
+    """
+    if data.startswith(b'%PDF'):
+        return True
+    return path.lower().endswith('.pdf')
+
+
 def load_license_text(path):
-    """Read the license text file given via --license-text, exit on error."""
+    """Read the file given via --license-text, exit on error.
+
+    A PDF becomes one line: the SHA-256 of the file. The path and the
+    file name are not recorded. A text file is copied into the SBOM.
+    """
     if not path:
         return None
+    try:
+        with open(path, 'rb') as f:
+            data = f.read()
+    except OSError as e:
+        sys.exit(f"ERROR: cannot read --license-text {path}: {e}")
+    if _is_pdf_agreement(path, data):
+        return license_agreement_line(path, data)
     try:
         with open(path) as f:
             return f.read()
@@ -1730,12 +1768,14 @@ def main():
                              'for commercial licensees regenerating the SBOM '
                              'for their own product.')
     parser.add_argument('--license-text', default='',
-                        help='Path to a plain-text licence file whose '
-                             'contents are embedded in the SBOM as the '
-                             '`extractedText` for any LicenseRef-* used in '
-                             '`--license-override`.  Required by SPDX 2.3 '
-                             'validators (e.g. pyspdxtools) for any custom '
-                             'licence reference.')
+                        help='Path to the license agreement file you '
+                             'received from wolfSSL. A PDF or a text file '
+                             'is accepted. For a PDF, the SBOM records the '
+                             'SHA-256 of the file and does not record the '
+                             'path, the file name, or the agreement text. '
+                             'For a text file, the SBOM contains the file '
+                             'text. Example: --license-text '
+                             'path/to/your-license-agreement.pdf')
     # Build-configuration source: pick exactly one.
     parser.add_argument('--options-h',
                         help='Path to wolfssl/options.h for build config '
@@ -1940,11 +1980,13 @@ def main():
         sys.exit(
             "ERROR: --license-override contains a LicenseRef-* identifier "
             "but --license-text was not provided.\n"
-            "       SPDX 2.3 requires the licence text to be embedded in "
-            "hasExtractedLicensingInfos for any LicenseRef-* used in "
-            "licenseConcluded/licenseDeclared.\n"
-            "       Re-run with --license-text PATH (or "
-            "`make sbom SBOM_LICENSE_TEXT=PATH`)."
+            "       Pass the license agreement file you received from "
+            "wolfSSL.\n"
+            "       A PDF or a text file is accepted.\n"
+            "       Example: --license-text "
+            "path/to/your-license-agreement.pdf\n"
+            "       (or `make sbom SBOM_LICENSE_TEXT="
+            "path/to/your-license-agreement.pdf`)."
         )
 
     if args.options_h:
