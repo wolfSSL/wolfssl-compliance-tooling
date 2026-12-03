@@ -202,9 +202,9 @@ def wolfssl_project_purl(name, version):
 # match against NVD.
 #
 # status:
-#   registered — present in the Official CPE Dictionary; scanners can match
+#   registered: present in the Official CPE Dictionary; scanners can match
 #                NVD advisories today, so the `cpe` field is emitted.
-#   pending    — intended name for an NVD dictionary submission, NOT in the
+#   pending:    intended name for an NVD dictionary submission, NOT in the
 #                dictionary yet.  No `cpe` field is emitted: a scanner
 #                cannot distinguish an unlisted CPE from a listed one with
 #                no advisories, so publishing it asserts a match that does
@@ -627,7 +627,7 @@ def load_license_text(path):
 def build_extracted_licensing_infos(license_expr, license_text):
     """Return SPDX `hasExtractedLicensingInfos` array for license_expr.
 
-    SPDX 2.3 §10 requires every LicenseRef-* used in `licenseConcluded`/
+    SPDX 2.3 section 10 requires every LicenseRef-* used in `licenseConcluded`/
     `licenseDeclared` to be declared once at document level via
     `hasExtractedLicensingInfos`.  Returns None when no LicenseRef-* is
     present so the caller can omit the field entirely.
@@ -778,7 +778,7 @@ def sha256_file(path):
 
 def sha1_sha256_file(path):
     """Return (sha1_hex, sha256_hex) computed in a single pass.
-    SPDX 2.3 §8.4 requires SHA-1 on every file entry (`packageFileChecksum`
+    SPDX 2.3 section 8.4 requires SHA-1 on every file entry (`packageFileChecksum`
     cardinality 1..*, with SHA-1 mandatory).  CycloneDX accepts either.
     Reading the file twice would double the I/O on builds with many
     source files; one pass keeps `make sbom` fast on embedded trees."""
@@ -940,7 +940,7 @@ def _strip_define_comment(raw):
         #define PACKAGE_URL "https://www.wolfssl.com"
         #define PACKAGE_BUGREPORT "https://github.com/wolfssl/wolfssl/issues"
 
-    by truncating at the first `//` inside the URL — both end up as
+    by truncating at the first `//` inside the URL -- both end up as
     `"https:` in the SBOM build properties, falsely showing PACKAGE_URL
     drifting between releases when nothing actually changed.
 
@@ -975,7 +975,7 @@ def parse_options_h(path):
     Accepts both autotools-generated `wolfssl/options.h` (curated by
     ./configure, contains only wolfSSL macros plus its own header guard)
     and raw compiler output from `$CC -dM -E -include settings.h ...`
-    (the no-pcpp escape hatch documented in doc/SBOM.md § 1.5).  The
+    (the no-pcpp escape hatch documented in doc/SBOM.md section 1.5).  The
     latter case motivates the `_is_noise_macro` filter: a `clang -dM -E`
     dump contains hundreds of compiler internals (`__VERSION__`,
     `__SSE2__`, `__INT_FAST32_MAX__`) and Apple system header leaks
@@ -1504,14 +1504,14 @@ def generate_spdx(name, version, supplier, license_id, license_text, lib_hash,
     # Hash-kind / source-set / bomsh-traced-binary information used to
     # be stuffed into the package `comment` as `key=value` slugs, which
     # forced anyone reading the SPDX to grep free-form text.  SPDX 2.3
-    # §8.5 provides `annotations[]` for exactly this -- structured
+    # section 8.5 provides `annotations[]` for exactly this -- structured
     # producer notes that validators understand and downstream parsers
     # can consume directly.  The `comment` field now carries only the
     # build-config define list a human reader scans first.
 
     # Annotations on the wolfssl package: structured producer notes
     # that the comment field used to carry as positional `key=value`
-    # slugs.  Covered by the SPDX 2.3 §8.5 schema, so validators see
+    # slugs.  Covered by the SPDX 2.3 section 8.5 schema, so validators see
     # them as first-class data instead of opaque text.
     annotations = []
 
@@ -1599,7 +1599,7 @@ def generate_spdx(name, version, supplier, license_id, license_text, lib_hash,
     # Flipping `filesAnalyzed` to True is not honest for wolfSSL: the
     # package contains hundreds of source/header files, of which we
     # only enumerate the linked binary, and `packageVerificationCode`
-    # under §8.10 requires every file in the package to be hashed.
+    # under section 8.10 requires every file in the package to be hashed.
     # The CycloneDX side (which is more permissive about file
     # sub-components) carries the linked-binary inventory; the SPDX
     # side relies on the package-level SHA-256 plus the
@@ -1650,7 +1650,7 @@ def generate_spdx(name, version, supplier, license_id, license_text, lib_hash,
                 'relationshipType': 'DEPENDS_ON',
             })
 
-    # SPDX 2.3 §6.5: documentNamespace must be a unique URI; it is NOT
+    # SPDX 2.3 section 6.5: documentNamespace must be a unique URI; it is NOT
     # required to resolve to anything.  Default to `urn:uuid:<derived>`
     # rather than a `https://wolfssl.com/sbom/...` URL the project does
     # not actually host -- emitting an unresolvable URL misleads any
@@ -1684,7 +1684,7 @@ def generate_spdx(name, version, supplier, license_id, license_text, lib_hash,
 
 def _parse_dep_version_overrides(spec_list):
     """Parse repeated --dep-version KEY=VERSION flags into a dict.
-    Rejects unknown keys early so a typo (e.g. --dep-version libssl=…)
+    Rejects unknown keys early so a typo (e.g. --dep-version libssl=...)
     does not silently produce an SBOM that omits the dep version."""
     overrides = {}
     for spec in spec_list:
@@ -1917,7 +1917,7 @@ def main():
                              'actually host (e.g. '
                              'https://example.com/sbom/wolfssl-X.Y.Z.spdx.json) '
                              'when re-publishing the SBOM under your own '
-                             'distribution.  SPDX 2.3 §6.5 requires only '
+                             'distribution.  SPDX 2.3 section 6.5 requires only '
                              'uniqueness, not resolvability.')
     parser.add_argument('--cdx-out', required=True,
                         help='Output path for CycloneDX JSON')
@@ -1955,12 +1955,12 @@ def main():
         sys.exit("ERROR: --macro-prefix takes one prefix; repeat the option "
                  "for more.")
 
-    # SPDX 2.3 §6.5 requires documentNamespace to be a unique absolute URI
+    # SPDX 2.3 section 6.5 requires documentNamespace to be a unique absolute URI
     # per RFC 3986.  `make sbom` runs pyspdxtools afterwards and would
     # catch a malformed value, but the standalone entry point has no
     # validation gate -- a typo in SBOM_DOCUMENT_NAMESPACE / a packager
     # passing a relative path would otherwise land malformed SPDX in
-    # downstream artefacts.  An absolute URI per RFC 3986 §3 has a
+    # downstream artefacts.  An absolute URI per RFC 3986 section 3 has a
     # non-empty scheme; urlparse extracts that.
     if args.document_namespace:
         from urllib.parse import urlparse
@@ -1968,7 +1968,7 @@ def main():
         if not scheme:
             sys.exit(
                 f"ERROR: --document-namespace {args.document_namespace!r} "
-                "is not an absolute URI (SPDX 2.3 §6.5 requires RFC 3986 "
+                "is not an absolute URI (SPDX 2.3 section 6.5 requires RFC 3986 "
                 "absolute URI form).  Expected e.g. "
                 "https://example.com/sbom/wolfssl-X.Y.Z.spdx.json or "
                 "urn:uuid:00000000-0000-0000-0000-000000000000.")
