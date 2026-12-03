@@ -96,7 +96,7 @@ def unit_tests():
         with open(settings, "w") as f:
             f.write("#include <derived.h>\n")
 
-        out = drv.capture_macros("cc", f"-DSIGN_ECC256 -I{inc}",
+        out = drv.capture_macros("cc", ["-DSIGN_ECC256", f"-I{inc}"],
                                  settings_h=settings)
         check("#define HAVE_ECC 1" in out,
               "capture records macros the settings header derives")
@@ -105,20 +105,27 @@ def unit_tests():
         check("#define SIGN_ECC256 1" in out,
               "capture still records the -D tokens themselves")
 
-        out = drv.capture_macros("cc", f"-I{inc}", settings_h=settings)
+        out = drv.capture_macros("cc", [f"-I{inc}"], settings_h=settings)
         check("HAVE_ECC" not in out,
               "derived macro is absent when its -D gate is absent")
 
-        out = drv.capture_macros("cc", "-DSIGN_ECC256")
+        out = drv.capture_macros("cc", ["-DSIGN_ECC256"])
         check("HAVE_ECC" not in out and "#define SIGN_ECC256 1" in out,
               "no settings header means -D tokens only (back-compatible)")
+        out = drv.capture_macros("cc", ["-DSIGN_ECC256", "-D"])
+        check("#define SIGN_ECC256 1" in out, "a trailing bare -D is skipped")
+        out = drv.capture_macros("cc", ["-D", "-DSIGN_ECC256"])
+        check("#define SIGN_ECC256 1" in out,
+              "a bare -D before another flag is skipped")
+        out = drv.capture_macros("cc", ["-D", "SIGN_ECC256"])
+        check("#define SIGN_ECC256 1" in out, "separated '-D NAME' is kept")
 
         # -I may also arrive out of band, and the separated '-I dir' spelling
         # must work as well as '-Idir'.
-        out = drv.capture_macros("cc", "-DSIGN_ECC256", settings_h=settings,
+        out = drv.capture_macros("cc", ["-DSIGN_ECC256"], settings_h=settings,
                                  include_dirs=[inc])
         check("#define HAVE_ECC 1" in out, "--include-dir feeds the capture")
-        out = drv.capture_macros("cc", f"-DSIGN_ECC256 -I {inc}",
+        out = drv.capture_macros("cc", ["-DSIGN_ECC256", "-I", inc],
                                  settings_h=settings)
         check("#define HAVE_ECC 1" in out, "separated '-I dir' is forwarded")
 
@@ -128,7 +135,7 @@ def unit_tests():
         with open(settings, "w") as f:
             f.write("#include <no-such-header.h>\n")
         try:
-            drv.capture_macros("cc", "", settings_h=settings)
+            drv.capture_macros("cc", [], settings_h=settings)
             check(False, "capture aborts when the settings header fails")
         except SystemExit:
             check(True, "capture aborts when the settings header fails")
@@ -206,6 +213,53 @@ def unit_tests():
               "empty --cflags= keeps --settings-h")
         check("no -D flags" not in r.stderr,
               "empty --cflags= with --settings-h does not warn")
+
+        print("[unit] --cflags-file")
+        toks = os.path.join(d, "cflags.txt")
+        with open(toks, "w", encoding="utf-8") as f:
+            f.write("-DMSG=hello world\n\n  -DPAD=1 \n"
+                    "-DWIN=C:\\Users\\ci\\sdk\n")
+        if os.path.isfile(captured):
+            os.remove(captured)
+        r = subprocess.run(base + ["--cflags-file", toks],
+                           cwd=d, capture_output=True, text=True, env=env)
+        text = ""
+        if os.path.isfile(captured):
+            with open(captured, encoding="utf-8") as f:
+                text = f.read()
+        check(r.returncode == 0 and "#define MSG hello world" in text,
+              "--cflags-file keeps a spaced -D value\n" + r.stderr)
+        check("#define PAD 1" in text,
+              "--cflags-file strips whitespace around a token")
+        check(drv.load_cflags(toks)[-1] == "-DWIN=C:\\Users\\ci\\sdk",
+              "--cflags-file keeps backslashes")
+        check("WIN" in text and "Users" not in text,
+              "scrub redacts a Windows path from --cflags-file")
+        with open(toks, "w", encoding="utf-8") as f:
+            f.write("-DFF=a\fb\u2028c\n")
+        check(drv.load_cflags(toks) == ["-DFF=a\fb\u2028c"],
+              "--cflags-file splits lines on newlines only")
+        with open(toks, "w", encoding="utf-8") as f:
+            f.write("")
+        r = subprocess.run(base + ["--cflags-file", toks],
+                           cwd=d, capture_output=True, text=True, env=env)
+        check(r.returncode == 0 and "no -D flags" in r.stderr,
+              "empty --cflags-file generates and warns\n" + r.stderr)
+        with open(toks, "w", encoding="utf-8") as f:
+            f.write("-D\n-O2\n")
+        r = subprocess.run(base + ["--cflags-file", toks],
+                           cwd=d, capture_output=True, text=True, env=env)
+        check(r.returncode == 0 and "no -D flags" in r.stderr,
+              "a bare -D with no define still warns\n" + r.stderr)
+        r = subprocess.run(base + ["--cflags-file", toks, "--cflags=-DX"],
+                           cwd=d, capture_output=True, text=True, env=env)
+        check(r.returncode != 0 and "not allowed with" in r.stderr,
+              "--cflags-file and --cflags are exclusive")
+        r = subprocess.run(
+            base + ["--cflags-file", os.path.join(d, "missing.txt")],
+            cwd=d, capture_output=True, text=True, env=env)
+        check(r.returncode != 0 and "does not exist" in r.stderr,
+              "a missing --cflags-file fails")
 
     # Validator: a good CycloneDX passes with the right prefix; a wrong prefix
     # fails.

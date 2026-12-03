@@ -277,7 +277,6 @@ def main():
         srcs += included
 
     defines = sorted(tok for tok, _src in defined.values())
-    cflags = ' '.join(f'-D{d}' for d in defines)
 
     if args.print_only:
         print(f"# {len(srcs)} sources ({len(included)} included), "
@@ -290,16 +289,27 @@ def main():
             print(f"  {s}")
         return
 
-    srcs_out, tmp = args.srcs_out, None
+    bad = [d for d in defines if '\n' in d or '\r' in d]
+    if bad and not args.options_h:
+        sys.exit(f"ERROR: define {bad[0]!r} holds a line break")
+
+    srcs_out, tmps = args.srcs_out, []
     if not srcs_out:
         fd, srcs_out = tempfile.mkstemp(prefix='wolfssl-compliance-tooling-compdb-srcs-', suffix='.txt')
         os.close(fd)
-        tmp = srcs_out
+        tmps.append(srcs_out)
     with open(srcs_out, 'w') as f:
         f.write('\n'.join(srcs) + '\n')
 
-    config = (['--options-h', args.options_h] if args.options_h
-              else [f'--cflags={cflags}'])
+    if args.options_h:
+        config = ['--options-h', args.options_h]
+    else:
+        fd, cflags_out = tempfile.mkstemp(
+            prefix='wolfssl-compliance-tooling-compdb-cflags-', suffix='.txt')
+        tmps.append(cflags_out)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            f.write(''.join(f'-D{d}\n' for d in defines))
+        config = ['--cflags-file', cflags_out]
     cmd = [args.driver, '--srcs-file', srcs_out, *config,
            '--name', args.name]
     for flag, val in (('--version', args.version),
@@ -332,8 +342,9 @@ def main():
     try:
         rc = subprocess.call(cmd)
     finally:
-        if tmp and os.path.exists(tmp):
-            os.remove(tmp)
+        for tmp in tmps:
+            if os.path.exists(tmp):
+                os.remove(tmp)
     sys.exit(rc)
 
 

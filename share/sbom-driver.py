@@ -23,9 +23,15 @@ Config (choose one):
                      compiler and scrubbed of absolute paths. An empty value
                      is a configuration with no -D tokens. Pair it with
                      --settings-h so the capture also sees the header those
-                     tokens are interpreted by. An empty value with no
-                     --settings-h warns on stderr and still generates.
+                     tokens are interpreted by. CFLAGS with no -D token
+                     and no --settings-h warn on stderr and still generate.
                      Omit --cflags to choose another config mode.
+                     Deprecated: the string is split on whitespace, so a
+                     quoted -D value with a space in it is torn apart.
+  --cflags-file PATH
+                     CFLAGS one token per line, read without any quoting
+                     or escaping. Surrounding whitespace and blank lines
+                     are dropped. Otherwise the same as --cflags.
   --options-h PATH   A pre-expanded flat #define header, used verbatim (scrubbed).
   --user-settings P  Path to wolfssl/wolfcrypt/settings.h. Also pass
                      --user-settings-include and
@@ -183,7 +189,39 @@ def split_cflags(cflags):
     return cflags.split()
 
 
-def capture_macros(hostcc, cflags, settings_h="", include_dirs=()):
+def load_cflags(cflags_file):
+    """Read one CFLAGS token per line, stripped; blank lines are skipped."""
+    with open(cflags_file, encoding="utf-8", errors="replace") as f:
+        return [t.strip() for t in f.read().split("\n") if t.strip()]
+
+
+def parse_cflags(toks):
+    """Return the -D flags and the -I/-isystem flags of a CFLAGS token list."""
+    defs, incs = [], []
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t == "-D":
+            # Separated "-D NAME"; a bare "-D" before another flag or at the
+            # end has no name and is skipped.
+            if i + 1 < len(toks) and not toks[i + 1].startswith("-"):
+                defs.append("-D" + toks[i + 1])
+                i += 1
+        elif t.startswith("-D"):
+            defs.append(t)
+        elif t in ("-I", "-isystem", "-include") and i + 1 < len(toks):
+            # Separated form: keep -I/-isystem, but never a second -include
+            # (capture_macros adds the only one we want).
+            if t != "-include":
+                incs += [t, toks[i + 1]]
+            i += 1
+        elif t.startswith("-I"):
+            incs.append(t)
+        i += 1
+    return defs, incs
+
+
+def capture_macros(hostcc, toks, settings_h="", include_dirs=()):
     """Expand a build configuration through the host compiler's -dM -E.
 
     The capture must see BOTH inputs that determine the configuration:
@@ -207,23 +245,7 @@ def capture_macros(hostcc, cflags, settings_h="", include_dirs=()):
     target.h). Every other flag is dropped: they describe code generation,
     not configuration, and cross-toolchain flags would break the host cc.
     """
-    toks = split_cflags(cflags)
-    defs, incs = [], []
-    i = 0
-    while i < len(toks):
-        t = toks[i]
-        if t.startswith("-D"):
-            defs.append(t)
-        elif t in ("-I", "-isystem", "-include") and i + 1 < len(toks):
-            # Separated form: keep -I/-isystem, but never a second -include
-            # (the settings header below is the only one we want).
-            if t != "-include":
-                incs += [t, toks[i + 1]]
-            i += 1
-        elif t.startswith("-I"):
-            incs.append(t)
-        i += 1
-
+    defs, incs = parse_cflags(toks)
     for d in include_dirs:
         incs += ["-I", d]
 
@@ -314,16 +336,21 @@ def main():
     grp.add_argument("--cflags", default=None,
                      help="Build CFLAGS; -D tokens expanded through the host "
                           "cc. An empty value is a configuration with no -D "
-                          "tokens. An empty value with no --settings-h warns. "
-                          "Omit this flag to choose another config mode.")
+                          "tokens. No -D token and no --settings-h warns. "
+                          "Omit this flag to choose another config mode. "
+                          "Deprecated in favour of --cflags-file.")
+    grp.add_argument("--cflags-file", default=None, metavar="PATH",
+                     help="Build CFLAGS one token per line, with no quoting "
+                          "or escaping. Surrounding whitespace and blank lines "
+                          "are dropped. Otherwise the same as --cflags.")
     ap.add_argument("--settings-h", default="",
-                    help="Settings header -include'd during the --cflags "
+                    help="Settings header -include'd during the CFLAGS "
                          "capture, so macros the header derives from the -D "
                          "set are recorded. Required for any product whose "
                          "configuration lives in a user_settings.h.")
     ap.add_argument("--include-dir", action="append", default=[],
                     metavar="DIR",
-                    help="Extra -I path for the --cflags capture (repeatable). "
+                    help="Extra -I path for the CFLAGS capture (repeatable). "
                          "-I/-isystem already present in CFLAGS are forwarded "
                          "automatically.")
     grp.add_argument("--options-h", default="",
@@ -460,13 +487,15 @@ def main():
                 cmd += ["--lib", args.lib]
 
         # Config.
-        if args.settings_h and args.cflags is None:
+        cflags_mode = (args.cflags is not None
+                       or args.cflags_file is not None)
+        if args.settings_h and not cflags_mode:
             # --settings-h only feeds the --cflags capture. Ignoring it in
             # silence is how a product ends up believing it recorded a
             # configuration it never captured. An empty --cflags= is a real
             # configuration, so it still reaches the capture below.
-            print("WARNING: --settings-h is only used with --cflags; "
-                  "ignoring it here.", file=sys.stderr)
+            print("WARNING: --settings-h is only used with --cflags-file "
+                  "or --cflags; ignoring it here.", file=sys.stderr)
         if args.user_settings:
             cmd += ["--user-settings", args.user_settings]
             for inc in args.user_settings_include:
@@ -481,14 +510,21 @@ def main():
                     sys.exit(f"ERROR: --options-h '{args.options_h}' does not exist.")
                 with open(args.options_h, encoding="utf-8", errors="replace") as f:
                     defines_text = f.read()
-            elif args.cflags is not None:
-                # CMake always passes --cflags=, including when DEFS is empty.
+            elif cflags_mode:
+                if args.cflags_file is not None:
+                    if not os.path.isfile(args.cflags_file):
+                        sys.exit(f"ERROR: --cflags-file '{args.cflags_file}' "
+                                 f"does not exist.")
+                    toks = load_cflags(args.cflags_file)
+                else:
+                    toks = split_cflags(args.cflags)
+                # CMake always passes CFLAGS, including when DEFS is empty.
                 # That is a real configuration when --settings-h is set. With
                 # neither -D flags nor a settings header, warn instead of
                 # recording a silent empty configuration.
-                if not args.cflags.strip() and not args.settings_h:
-                    print("WARNING: --cflags is empty and --settings-h is "
-                          "unset; the capture has no -D flags.",
+                if not parse_cflags(toks)[0] and not args.settings_h:
+                    print("WARNING: CFLAGS hold no -D flags and --settings-h "
+                          "is unset; the capture has no configuration.",
                           file=sys.stderr)
                 # A relative path is left to the compiler's -include search.
                 if (os.path.isabs(args.settings_h)
@@ -496,12 +532,12 @@ def main():
                     sys.exit(f"ERROR: --settings-h '{args.settings_h}' "
                              f"does not exist.")
                 defines_text = capture_macros(
-                    args.hostcc, args.cflags,
+                    args.hostcc, toks,
                     settings_h=args.settings_h,
                     include_dirs=args.include_dir)
             else:
-                sys.exit("ERROR: pass one of --cflags, --options-h, "
-                         "--user-settings, or --source-only.")
+                sys.exit("ERROR: pass one of --cflags-file, --cflags, "
+                         "--options-h, --user-settings, or --source-only.")
             if not args.no_scrub and not args.source_only:
                 defines_text = scrub_defines(defines_text)
             fd, defines_path = tempfile.mkstemp(prefix="wolfssl-compliance-tooling-defs-", suffix=".h")
