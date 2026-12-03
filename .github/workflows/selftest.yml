@@ -19,6 +19,22 @@ jobs:
       - name: Checkout wolfssl-compliance-tooling
         uses: actions/checkout@v4
 
+      - name: Check share/ is ASCII-only
+        # share/ is copied byte for byte into every product by
+        # tools/wolfssl-compliance-tooling-sync, so one non-ASCII character
+        # here lands in every consumer, which then cannot fix it locally
+        # without diverging from its pin and failing its own drift check.
+        # Tracked files only: build artefacts and caches are not vendored.
+        # See #66.
+        run: |
+          hits=$(git ls-files -z share/ \
+                 | xargs -0 -r grep -nP '[^\x00-\x7F]' || true)
+          if [ -n "$hits" ]; then
+            echo "$hits"
+            echo "::error::share/ must be ASCII-only; see #66"
+            exit 1
+          fi
+
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
