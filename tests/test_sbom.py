@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHARE = os.path.join(REPO, "share")
@@ -68,6 +69,89 @@ def unit_tests():
     check("server\\\\share" not in scrubbed, "scrub removes Windows UNC paths")
     check(scrubbed.count("<redacted-path>") == 2,
           "scrub redacts both Windows absolute paths")
+
+    leaky = ['"/home/john smith/sdk"', '"C:\\Users\\John Smith\\sdk"',
+             '/home/john smith/sdk', '"built in /home/john smith" X',
+             '"/home/john smith/sdk" X', '--root /home/john smith/sdk',
+             '"a \\" /home/john smith"', '/usr/bin/foo --opt 1',
+             '"/etc/ssl","x y"', 'C:Usersjohnsdk', '\\buildsrvsharesdk',
+             '"from C:Usersci"', '\\buildsrv\\sdk',
+             'C:/Program Files (x86)/sdk', 'C:\\Users\\j\\OneDrive - Contoso',
+             '/home/john @work/sdk', '"//srv/share/John Smith/sdk"',
+             '/1password/John Smith', "'/home/john/sdk'",
+             '"\\"/home/john/sdk\\" --x"', '"ratio /2 John Smith"',
+             '/~ John/x', '/用户/张 John/sdk', '/2024 Q1/John/sdk',
+             'C:\\Users\\j\\My -- John\\sdk', '/home/j/x -old/John',
+             '"/home/" "John/sdk"', '/home/"John Smith"/sdk',
+             "'\\srvshare John'", 'a\u2028/home/John/sdk',
+             'X\t/home/John/sdk', '"/home/anne"-marie/sdk',
+             '/2024/"John Smith"/sdk', '/2024 (copy)/John/sdk',
+             '/home/john -Smith', '/home/x -- -John', '/!! John/sdk',
+             '/home/John "Jack" Smith/sdk', '"/" "home/john"',
+             "don't /home/john/sdk", "/Users/o'brien/sdk", "'x' /home/a b",
+             '/home/john  smith/sdk', '"a /x/y\\"', '"/2024 - John/sdk"',
+             '"//"home/john', '/"opt/My SDK"', 'C:"Program Files"\\sdk',
+             "'/'home/john", '/2024 = John/x', '/2024 "John Smith"',
+             '"/*/home/john/sdk"', '"\\n/home/john"', '"x" "/home/john"',
+             '{"/home/john/sdk"}', 'PREFIX="/home/john/sdk"',
+             '"a\\\\" "/home/john"', '///home/john/sdk', '"\\x20/home/john"',
+             "'\"' \\srvsharejohn", '"x\'"\'y\' \\srvsharejohn', '/home /john',
+             'PREFIX="/home" "/john"', '"\\x9C:\\\\Users\\\\john"',
+             '"\\057home/john"', '"a\\\\\\n/home/john"', '"/CN=" "/home/john"',
+             '"\\u002fhome/john"', '"\\x43:\\\\Users\\\\john"',
+             '/* c *//home/john', 'C:Usersjohnsdk/*:*/',
+             '\'ab"cd\' \\srvsharejohn "z"', '"\\042/\\x68ome/john"',
+             '"//*/home/john"', '/*c*//home/john', '"\x01/home/john"',
+             '-I/home/john', 'L"/home/john"',
+             '"SDK installed at /opt"', '"at /" "opt"']
+    check(all(drv.scrub_value(v) == "<redacted-path>" for v in leaky),
+          "scrub redacts a value holding a host path as a whole")
+
+    kept = ('#define BANNER "hello world"\n'
+            '#define TIME_FMT "H:M:S"\n'
+            '#define SEL(c) c ? a:b\n'
+            '#define TAB "\\tabcd"\n'
+            '#define OPT 1 /* on */\n'
+            '#define R (SIZE /8)\n'
+            '#define ARR { N /2, N /4 }\n'
+            '#define AVG (SUM /COUNT)\n'
+            '#define DELIMS "/", "-"\n'
+            "#define ESC '\\033'\n"
+            '#define WOLFSSL_COMMON_NAME "/CN="\n'
+            '#define DN "/C=US/O=wolfSSL/CN=www.wolfssl.com"\n'
+            '#define C (SIZE /8) /* bits */\n'
+            '#define A$B 1\n'
+            '#define API "api/users/list"\n')
+    check(drv.scrub_defines(kept) == kept,
+          "scrub keeps values that hold no path")
+    check(drv.scrub_defines('#define F(a, b) a /home/x\r#define G 1\r') ==
+          '#define F(a, b) <redacted-path>\n#define G 1\n',
+          "scrub keeps a spaced parameter list and reads CR line ends")
+    check(drv.scrub_defines('#define $SDK "/home/john"\n'
+                            '#define F(a, /home/j) x\n') ==
+          '#define $SDK <redacted-path>\n<redacted-path>\n',
+          "scrub reads a macro name and never copies a path in it")
+    check(drv.scrub_defines('#define A(x)/home/john\n') ==
+          '#define A(x) <redacted-path>\n',
+          "scrub reads a body that follows the parameter list directly")
+    start = time.monotonic()
+    drv.scrub_value("/* don't */ \"" + "\\x1b" * 40 + '"')
+    check(time.monotonic() - start < 1,
+          "scrub does not backtrack on an unclosed char constant")
+    start = time.monotonic()
+    drv.scrub_value("{ " + ", ".join("N%d" % i for i in range(4000)) + " }")
+    drv.scrub_value("{ " + ", ".join('"s%d"' % i for i in range(4000)) + " }")
+    check(time.monotonic() - start < 1,
+          "scrub reads a long value in linear time")
+    check(all(drv.scrub_value(v) == v for v in
+              ('"\\x110000"', 'L"\\xDEADBEEF"', '"\\x00" "abcdef"')),
+          "scrub decodes an escape too large for a character")
+    check(drv.scrub_defines('#define X a\u2028/home/John\r\n#define Y 1\n') ==
+          '#define X <redacted-path>\n#define Y 1\n',
+          "scrub splits defines on newlines only")
+    check(drv.scrub_defines('/* a */\r#define S "/home/j"\n/home/k\n') ==
+          '/* a */\n#define S <redacted-path>\n<redacted-path>\n',
+          "scrub splits on a bare CR and scrubs lines that are not defines")
 
     with tempfile.TemporaryDirectory() as d:
         vh = os.path.join(d, "version.h")
@@ -141,9 +225,7 @@ def unit_tests():
             check(True, "capture aborts when the settings header fails")
 
     # CFLAGS arrive already shell-processed, so the split must not re-lex them.
-    # shlex would eat the backslashes out of a Windows SDK path, which both
-    # corrupts the recorded value and defeats the absolute-path scrub that
-    # keeps host paths out of the SBOM.
+    # shlex would eat the backslashes out of a Windows SDK path.
     win = r'-DPICO_SDK_PATH=C:\Users\ci\sdk -DHAVE_AES'
     check(drv.split_cflags(win) == [r'-DPICO_SDK_PATH=C:\Users\ci\sdk',
                                     '-DHAVE_AES'],
