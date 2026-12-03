@@ -59,10 +59,37 @@ import tempfile
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
-_ABS_PATH_POSIX = re.compile(r'^/[^ ]+')
+_ABS_PATH_POSIX = re.compile(r'^/+[^\s*/,;)\]}=]')
 _ABS_PATH_WINDOWS_DRIVE = re.compile(r'^[A-Za-z]:[\\/]')
 _ABS_PATH_WINDOWS_UNC = re.compile(r'^\\\\')
-_DEFINE = re.compile(r'^#define\s+(\S+)\s*(.*)$')
+# Paths a recipe shell stripped of backslashes: C:Usersx, \srvshare.
+_STRIPPED_DRIVE = re.compile(r'^[A-Za-z]:[^:\s]{4,}$')
+_STRIPPED_UNC = re.compile(r'^\\[^\s"]{4,}$')
+# A char constant holds four characters at most, but gcc only warns.
+_LITERALS = tuple(re.compile(r'"(?:[^"\\]|\\.)*"?|' + c) for c in (
+    r"'(?:[^'\\]|\\(?:x[0-9A-Fa-f]+|[0-7]{1,3}|.)){0,4}'",
+    r"'(?:[^'\\]|\\.)*'"))
+_ADJACENT_STRINGS = re.compile(r'"\s*"')
+_QUOTE = re.compile(r'\\?["\']')
+# C reads every hex digit of an escape, but one may be a drive letter.
+_ESCAPES = tuple(re.compile(r'\\(?:[0-7]{1,3}|x' + h
+                            + r'|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)')
+                 for h in ('[0-9A-Fa-f]+', '[0-9A-Fa-f]*?(?=[A-Fa-f]:)'))
+# Decoded characters kept: a slash, a slash or backslash, any printable.
+_KEEP = (lambda c: c == "/", lambda c: c in "/\\",
+         lambda c: c.isprintable() and not c.isspace())
+_COMMENT = re.compile(r'/\*+|\*+/')
+_COMMENT_START = re.compile(r'^(?:/\*+|\*+)+')
+_COMMENT_BODY = re.compile(r'/\*.*?\*/')
+# A home directory anywhere in a value, as the CI host-path grep matches it.
+_USER_DIR = re.compile(r'/home/|/Users/|/root/|(?i::[\\/]+users[\\/])')
+# An X.509 name such as "/CN=" or "/C=US/O=wolfSSL" is not a path.
+_NAME_PART = re.compile(r'(?:/\w+=[^/\s]*)+')
+# A divisor that looks like a path: the /8 in (X /8 + 1), /COUNT, /sizeof(x).
+_DIVISOR = re.compile(r'/\w+(?:\([^/\\\s]*\))?[),;]*')
+_OPERATOR = re.compile(r'^(?:[+*%&|^<>=?:,;)\]}]|-(?![A-Za-z]))[^/\\]*$')
+_DEFINE = re.compile(r'^#define\s+([\w$]+(?:\([\w$\s,.]*\))?)'
+                     r'(?:(?:(?<=\))\s*|\s+)(.*))?$')
 
 
 def is_absolute_path_token(token):
@@ -74,28 +101,118 @@ def is_absolute_path_token(token):
     )
 
 
+def _is_divisor(words, i):
+    """Return True when words[i] divides, as in {N /2, N /4} or (X /8)."""
+    w = words[i]
+    if i == 0 or not _DIVISOR.fullmatch(w):
+        return False
+    if not re.search(r"[\w)\]]$", words[i - 1]):
+        return False
+    nxt = words[i + 1] if i + 1 < len(words) else ""
+    return (w[-1] in ",;" or not nxt or bool(_OPERATOR.match(nxt))
+            or bool(re.fullmatch(r"/\*+", nxt)))
+
+
+def _unescape(esc, keep):
+    """Decode one C escape, turning a character keep rejects into a space."""
+    code = ord(esc[1])
+    if esc[1] in "01234567":
+        code = int(esc[1:], 8)
+    elif esc[1] in "xuU" and len(esc) > 2:
+        code = int(esc[2:], 16)
+    elif esc[1] not in "\\/'\"":
+        return " "
+    char = chr(code) if code < 0x110000 else " "
+    return char if keep(char) else " "
+
+
+def _path_word(words, i, divide):
+    w = _COMMENT_START.sub("", words[i])
+    for w in (w, w.lstrip("\"'\\")):
+        drive = re.split(r"/\*|//", w)[0]
+        if ((is_absolute_path_token(w) or _STRIPPED_DRIVE.match(drive))
+                and not _NAME_PART.fullmatch(w)
+                and not (divide and _is_divisor(words, i))):
+            return True
+    return False
+
+
+def _holds_path(text, divide=True):
+    uncommented = _COMMENT.sub(" ", _COMMENT_BODY.sub(" ", text))
+    for words in (text.split(), uncommented.split()):
+        # A divisor never shares a value with another slash-bearing word.
+        ok = divide and not any("/" in t or "\\" in t for t in words
+                                if not _DIVISOR.fullmatch(t)
+                                and not _COMMENT.fullmatch(t))
+        if any(_path_word(words, i, ok) for i in range(len(words))):
+            return True
+    return False
+
+
+def _views(val):
+    """Return the readings of val that scrub_value checks for a path."""
+    plain = "".join(c if c.isprintable() else " " for c in val)
+    views = (_QUOTE.sub(" ", plain),
+             _QUOTE.sub("", _ADJACENT_STRINGS.sub("", plain)))
+    return views + tuple(e.sub(lambda m, k=k: _unescape(m.group(0), k), v)
+                         for v in views for e in _ESCAPES for k in _KEEP)
+
+
+def _strings(val, lit):
+    """Return the string literals of val, with any other word as a comma."""
+    out, end = [], 0
+    for m in lit.finditer(val):
+        if m.group(0)[0] == '"':
+            out += [re.sub(r"\S+", ",", val[end:m.start()]), m.group(0)]
+            end = m.end()
+    return "".join(out)
+
+
+def scrub_value(val):
+    """Redact a macro value that holds an absolute host path, as a whole.
+
+    A path may hold spaces, quotes or dashes, so no part of the value is kept.
+    """
+    # A quote may end a word or sit inside a path, and C joins adjacent
+    # literals, so each reading is checked, raw and with escapes decoded.
+    if _USER_DIR.search(val) or any(_USER_DIR.search(v) or _holds_path(v)
+                                    for v in _views(val)):
+        return "<redacted-path>"
+    # Inside a string literal, /opt is a directory and never a divisor.
+    if '"' in val and any(_holds_path(v, divide=False) for lit in _LITERALS
+                          for v in _views(_strings(val, lit))):
+        return "<redacted-path>"
+    # A stripped UNC path counts outside literals only, where a leading
+    # backslash is not an escape such as "\tabcd".
+    for lit in _LITERALS:
+        if any(_STRIPPED_UNC.match(w.lstrip("'"))
+               for w in lit.sub(" ", val).split()):
+            return "<redacted-path>"
+    return val
+
+
 def scrub_defines(text):
-    """Redact absolute-path tokens from a flat #define header text.
+    """Redact absolute host paths from a flat #define header text.
 
     A macro value that is (or contains) an absolute path would otherwise make
     the SBOM machine-specific and leak the local file system. The macro name is
     kept, so the configuration record stays complete.
     """
     out = []
-    for line in text.splitlines():
+    # Split on line breaks only: a value may hold U+2028 or a form feed.
+    lines = re.split(r"\r\n|\r|\n", text)
+    if lines and lines[-1] == "":
+        lines.pop()
+    for line in lines:
         m = _DEFINE.match(line)
         if not m:
-            out.append(line)
+            out.append(scrub_value(line) if line else line)
             continue
-        name, val = m.group(1), m.group(2)
+        name, val = m.group(1), m.group(2) or ""
         if val == "":
             out.append(line)
             continue
-        toks = []
-        for t in val.split(" "):
-            core = t.replace('"', '')
-            toks.append("<redacted-path>" if is_absolute_path_token(core) else t)
-        out.append("#define " + name + " " + " ".join(toks))
+        out.append("#define " + name + " " + scrub_value(val))
     return "\n".join(out) + "\n"
 
 
@@ -182,9 +299,7 @@ def split_cflags(cflags):
     recipe, so the shell has already removed one layer of quoting. Re-lexing it
     as shell words would strip a second layer, and shlex's POSIX escape
     handling would eat the backslashes out of Windows paths --
-    -DPICO_SDK_PATH=C:\\Users\\ci\\sdk becomes C:Userscisdk, which is both
-    wrong and no longer matched by the absolute-path scrub, so a mangled host
-    path would leak into the SBOM.
+    -DPICO_SDK_PATH=C:\\Users\\ci\\sdk becomes C:Userscisdk.
     """
     return cflags.split()
 
