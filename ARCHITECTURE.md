@@ -25,10 +25,12 @@ one from each axis:
   R/L/S — hash the built artifact), or `--no-artifact-hash` (record the
   artifact as-built and do not re-derive — for a FIPS canister or kernel
   module; never substitute a source list here).
-- **Config** (pick one): `--cflags="..."` (driver expands `-D` tokens through
-  the host compiler), `--options-h PATH` (a pre-expanded flat `#define`
-  header, used verbatim), `--user-settings PATH` (captured by the generator
-  itself), or `--source-only` (Kconfig-driven builds with no macro set).
+- **Config** (pick one): `--cflags-file PATH` (one CFLAGS token per line;
+  driver expands `-D` tokens through the host compiler; the deprecated
+  `--cflags="..."` takes the same tokens as one whitespace-split string),
+  `--options-h PATH` (a pre-expanded flat `#define` header, used verbatim),
+  `--user-settings PATH` (captured by the generator itself), or
+  `--source-only` (Kconfig-driven builds with no macro set).
 - **Dependency** (linkers/bindings only): `--dep-wolfssl`, `--dep-openssl`,
   `--dep-version` — passed through only when the generator advertises support
   for them (feature-detected against `gen-sbom --help`).

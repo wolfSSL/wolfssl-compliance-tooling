@@ -7,6 +7,8 @@ compiled source (which would over-report the artifact's source set)."""
 
 import importlib.util
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
@@ -128,6 +130,45 @@ class TestGroupExclusion(unittest.TestCase):
 
     def test_second_configuration_in_excluded_block(self):
         self.assertEqual(self._rels("Prof"), ["app/main.c", "crypto/aes.c"])
+
+
+_EWP_DEFINES = """<project>
+  <configuration><name>Release</name>
+    <settings><name>ICCARM</name><data>
+      <option><name>CCDefines</name>
+        <state>MSG="hello world"</state><state>FOO=1</state>
+      </option>
+    </data></settings>
+  </configuration>
+  <file><name>$PROJ_DIR$/a.c</name></file>
+</project>"""
+
+_STUB = """import os, shutil, sys
+argv = sys.argv[1:]
+shutil.copy(argv[argv.index('--cflags-file') + 1], os.environ['STUB_CFLAGS'])
+"""
+
+
+class TestDriverCflags(unittest.TestCase):
+    def test_spaced_define_stays_one_token(self):
+        with tempfile.TemporaryDirectory() as d:
+            open(os.path.join(d, "a.c"), "w").close()
+            ewp = os.path.join(d, "p.ewp")
+            with open(ewp, "w") as f:
+                f.write(_EWP_DEFINES)
+            stub = os.path.join(d, "stub-driver")
+            with open(stub, "w") as f:
+                f.write("#!" + sys.executable + "\n" + _STUB)
+            os.chmod(stub, 0o755)
+            out = os.path.join(d, "cflags.txt")
+            r = subprocess.run(
+                [sys.executable, IAR, ewp, "--name", "t", "--driver", stub],
+                capture_output=True, text=True,
+                env=dict(os.environ, STUB_CFLAGS=out))
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(out) as f:
+                self.assertEqual(f.read().splitlines(),
+                                 ['-DMSG="hello world"', "-DFOO=1"])
 
 
 if __name__ == "__main__":

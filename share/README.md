@@ -49,8 +49,13 @@ Composition (pick one):
 
 Config (choose one):
 
-- `--cflags="..."` — raw CFLAGS; the driver expands the `-D` tokens through the
-  host compiler. Use the `=` form so a leading-dash value is not read as a flag.
+- `--cflags-file PATH` - raw CFLAGS, one token per line, read with no quoting or
+  escaping; surrounding whitespace and blank lines are dropped. The driver
+  expands the `-D` tokens through the host compiler. The Make, CMake, compdb
+  and IAR frontends write this file.
+- `--cflags="..."` - deprecated. The same CFLAGS as one string, split on
+  whitespace, so a quoted `-D` value with a space in it is split apart. Use the
+  `=` form so a leading-dash value is not read as a flag.
 - `--options-h PATH` — a pre-expanded flat `#define` header, used verbatim.
 - `--user-settings PATH` — path to `wolfssl/wolfcrypt/settings.h`. Also pass
   `--user-settings-include DIR` (the directory that contains `user_settings.h`)
