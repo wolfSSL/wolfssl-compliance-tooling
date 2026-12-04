@@ -86,7 +86,8 @@ _USER_DIR = re.compile(r'/home/|/Users/|/root/|(?i::[\\/]+users[\\/])')
 # An X.509 name such as "/CN=" or "/C=US/O=wolfSSL" is not a path.
 _NAME_PART = re.compile(r'(?:/\w+=[^/\s]*)+')
 # A divisor such as /8, /COUNT or /sizeof(x). A lowercase name is a directory.
-_DIVISOR = re.compile(r'/(?:[A-Z0-9_]+|sizeof\([^/\\\s)]*\))[),;]*')
+_DIVISOR = re.compile(r'/(?:[0-9]+[uUlL]*|0[xX][0-9A-Fa-f]+[uUlL]*'
+                      r'|[A-Z0-9_]+|sizeof\([^/\\\s)]*\))[),;]*')
 _OPERATOR = re.compile(r'^(?:[+*%&|^<>=?:,;)\]}]|-(?![A-Za-z]))[^/\\]*$')
 _DEFINE = re.compile(r'^#define\s+([\w$]+(?:\([\w$\s,.]*\))?)'
                      r'(?:(?:(?<=\))\s*|\s+)(.*))?$')
