@@ -56,11 +56,11 @@
 #                     no PURL and no CPE for a scanner to match.
 #   LICENSE_OVERRIDE <expr>  SPDX expression recorded instead of the one
 #                     inferred from LICENSE.
-#   LICENSE_TEXT <path>  The license agreement file you received from
-#                     wolfSSL, for a LicenseRef-* used in LICENSE_OVERRIDE.
-#                     A PDF records only the SHA-256 of the file. A text
-#                     file is copied into the SBOM. Example:
-#                     path/to/your-license-agreement.pdf
+#   LICENSE_TEXT <path>  A plain-text licence file or a PDF agreement
+#                     from wolfSSL, for a LicenseRef-* used in
+#                     LICENSE_OVERRIDE. A plain-text file is copied into
+#                     the SBOM. A PDF records the SHA-256 of the file.
+#                     Example: path/to/your-license-agreement.pdf
 #   NO_ARTIFACT_HASH      Record a placeholder checksum. Do not pass TARGETS
 #                     or LIB with this option.
 #   STAGE_TARGET <t>  Hash the installed copy of library or program <t>,

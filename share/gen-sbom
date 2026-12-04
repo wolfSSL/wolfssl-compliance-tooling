@@ -549,14 +549,13 @@ def extract_license_refs(expr):
     return sorted(set(LICENSEREF_RE.findall(expr or '')))
 
 
-def license_agreement_line(path, data):
+def license_agreement_line(data):
     """One SBOM line for a license-agreement PDF.
 
     The hash is the SHA-256 of the file bytes. The pages are not read.
     The directory and the file name are omitted: either one can carry a
     customer name, a person, or a home directory.
     """
-    del path  # the path is not part of the recorded line
     digest = hashlib.sha256(data).hexdigest()
     return f"License agreement file. SHA-256: {digest}."
 
@@ -585,11 +584,22 @@ def load_license_text(path):
             data = f.read()
     except OSError as e:
         sys.exit(f"ERROR: cannot read --license-text {path}: {e}")
+    if not data:
+        sys.exit(
+            f"ERROR: --license-text {path!r} is empty (0 bytes); refusing "
+            "to emit an SBOM with the empty-file SHA-256 as the "
+            "agreement hash.")
     if _is_pdf_agreement(path, data):
-        return license_agreement_line(path, data)
+        return license_agreement_line(data)
     # Decode the bytes already read. Opening the path again returns EOF
     # for a pipe or for /dev/stdin, and the SBOM would record empty text.
-    return io.TextIOWrapper(io.BytesIO(data)).read()
+    try:
+        return io.TextIOWrapper(io.BytesIO(data)).read()
+    except UnicodeDecodeError:
+        sys.exit(
+            f"ERROR: --license-text {path!r} is not a PDF and is not "
+            "plain text. Pass a plain-text licence file or a PDF "
+            "agreement.")
 
 
 def build_extracted_licensing_infos(license_expr, license_text):
@@ -1766,13 +1776,12 @@ def main():
                              'for commercial licensees regenerating the SBOM '
                              'for their own product.')
     parser.add_argument('--license-text', default='',
-                        help='Path to the license agreement file you '
-                             'received from wolfSSL. A PDF or a text file '
-                             'is accepted. For a PDF, the SBOM records the '
-                             'SHA-256 of the file and does not record the '
-                             'path, the file name, or the agreement text. '
-                             'For a text file, the SBOM contains the file '
-                             'text. Example: --license-text '
+                        help='Path to a plain-text licence file or a PDF '
+                             'agreement from wolfSSL. A plain-text file is '
+                             'copied into the SBOM. A PDF records the '
+                             'SHA-256 of the file. The path, the file name, '
+                             'and the agreement text stay out of the SBOM. '
+                             'Example: --license-text '
                              'path/to/your-license-agreement.pdf')
     # Build-configuration source: pick exactly one.
     parser.add_argument('--options-h',
@@ -1978,9 +1987,10 @@ def main():
         sys.exit(
             "ERROR: --license-override contains a LicenseRef-* identifier "
             "but --license-text was not provided.\n"
-            "       Pass the license agreement file you received from "
-            "wolfSSL.\n"
-            "       A PDF or a text file is accepted.\n"
+            "       Pass a plain-text licence file. The SBOM contains "
+            "that text.\n"
+            "       Or pass a PDF agreement. The SBOM records the "
+            "SHA-256 only.\n"
             "       Example: --license-text "
             "path/to/your-license-agreement.pdf\n"
             "       (or `make sbom SBOM_LICENSE_TEXT="

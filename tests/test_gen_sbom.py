@@ -281,6 +281,81 @@ class TestLoadLicenseText(unittest.TestCase):
             os.close(read_fd)
         self.assertEqual(text, 'line one\nline two\n')
 
+    def test_empty_file_exits(self):
+        with tempfile.NamedTemporaryFile('wb', suffix='.pdf',
+                                         delete=False) as f:
+            path = f.name
+        try:
+            with self.assertRaises(SystemExit) as caught:
+                gs.load_license_text(path)
+        finally:
+            os.unlink(path)
+        message = str(caught.exception)
+        self.assertIn('empty', message.lower())
+        self.assertIn('--license-text', message)
+
+    def test_pdf_header_without_suffix_records_hash(self):
+        # The header check exists for a PDF whose name does not end in .pdf.
+        # A miss here copies the agreement into the SBOM.
+        data = b'%PDF-1.7\n/Customer Secret\n%%EOF\n'
+        with tempfile.NamedTemporaryFile(suffix='.bin', delete=False) as f:
+            f.write(data)
+            path = f.name
+        try:
+            text = gs.load_license_text(path)
+        finally:
+            os.unlink(path)
+        digest = hashlib.sha256(data).hexdigest()
+        self.assertEqual(text, f"License agreement file. SHA-256: {digest}.")
+        self.assertNotIn(b'%PDF'.decode(), text)
+        self.assertNotIn('Secret', text)
+        self.assertNotIn(os.path.basename(path), text)
+
+    def test_uppercase_pdf_suffix_records_hash(self):
+        data = b'not-a-real-pdf'
+        with tempfile.NamedTemporaryFile(suffix='.PDF', delete=False) as f:
+            f.write(data)
+            path = f.name
+        try:
+            text = gs.load_license_text(path)
+        finally:
+            os.unlink(path)
+        digest = hashlib.sha256(data).hexdigest()
+        self.assertEqual(text, f"License agreement file. SHA-256: {digest}.")
+        self.assertNotIn('not-a-real-pdf', text)
+
+    def test_pdf_suffix_without_header_records_hash(self):
+        # A file the customer named as a PDF is recorded, not decoded.
+        data = b'not-a-real-pdf'
+        with tempfile.NamedTemporaryFile(suffix='.pdf',
+                                         delete=False) as f:
+            f.write(data)
+            path = f.name
+        try:
+            text = gs.load_license_text(path)
+        finally:
+            os.unlink(path)
+        digest = hashlib.sha256(data).hexdigest()
+        self.assertEqual(text, f"License agreement file. SHA-256: {digest}.")
+        self.assertNotIn(os.path.basename(path), text)
+        self.assertNotIn('not-a-real-pdf', text)
+
+    def test_binary_agreement_exits(self):
+        # A .docx is a zip file. Decoding it raises UnicodeDecodeError.
+        data = b'PK\x03\x04' + b'\xff' * 16
+        with tempfile.NamedTemporaryFile(suffix='.docx',
+                                         delete=False) as f:
+            f.write(data)
+            path = f.name
+        try:
+            with self.assertRaises(SystemExit) as caught:
+                gs.load_license_text(path)
+        finally:
+            os.unlink(path)
+        message = str(caught.exception)
+        self.assertIn('plain-text licence file', message)
+        self.assertIn('PDF', message)
+
 
 class TestDetectLicense(unittest.TestCase):
     """detect_license decides the SPDX licenseConcluded / licenseDeclared
@@ -1740,8 +1815,7 @@ class TestCliMutualExclusion(unittest.TestCase):
         # The error must tell the operator how to fix it; the literal
         # '--license-text' substring is the actionable hint.
         self.assertIn('--license-text', result.stderr)
-        self.assertIn('license agreement file you received from wolfSSL',
-                      result.stderr)
+        self.assertIn('plain-text licence file', result.stderr)
         self.assertIn('path/to/your-license-agreement.pdf', result.stderr)
 
     def test_licenseref_with_license_text_is_accepted(self):
@@ -1813,33 +1887,6 @@ class TestCliMutualExclusion(unittest.TestCase):
         self.assertEqual(content, line)
         for secret in ('Acme', 'wei.loon', 'Customer', agreement.name):
             self.assertNotIn(secret, rendered)
-
-    def test_text_license_is_copied(self):
-        body = 'Commercial terms supplied as text.\n'
-        with tempfile.NamedTemporaryFile('w', suffix='.txt',
-                                         delete=False) as f:
-            f.write(body)
-            path = f.name
-        try:
-            self.assertEqual(gs.load_license_text(path), body)
-        finally:
-            os.unlink(path)
-
-    def test_pdf_suffix_without_header_records_hash(self):
-        # A file the customer named as a PDF is recorded, not decoded.
-        data = b'not-a-real-pdf'
-        with tempfile.NamedTemporaryFile(suffix='.pdf',
-                                         delete=False) as f:
-            f.write(data)
-            path = f.name
-        try:
-            text = gs.load_license_text(path)
-        finally:
-            os.unlink(path)
-        digest = hashlib.sha256(data).hexdigest()
-        self.assertEqual(text, f"License agreement file. SHA-256: {digest}.")
-        self.assertNotIn(os.path.basename(path), text)
-        self.assertNotIn('not-a-real-pdf', text)
 
     def test_empty_lib_is_rejected(self):
         # The --lib argument is the wolfSSL component checksum source.
