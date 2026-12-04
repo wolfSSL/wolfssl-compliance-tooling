@@ -138,11 +138,27 @@ def unit_tests():
     drv.scrub_value("/* don't */ \"" + "\\x1b" * 40 + '"')
     check(time.monotonic() - start < 1,
           "scrub does not backtrack on an unclosed char constant")
+    def long_value(n, quoted):
+        item = '"s%d"' if quoted else "N%d"
+        return "{ " + ", ".join(item % i for i in range(n)) + " }"
+
+    # Warm the run. The first call pays import and allocator cost.
+    drv.scrub_value(long_value(400, False))
     start = time.monotonic()
-    drv.scrub_value("{ " + ", ".join("N%d" % i for i in range(4000)) + " }")
-    drv.scrub_value("{ " + ", ".join('"s%d"' % i for i in range(4000)) + " }")
-    check(time.monotonic() - start < 1,
-          "scrub reads a long value in linear time")
+    drv.scrub_value(long_value(1000, False))
+    drv.scrub_value(long_value(1000, True))
+    small = time.monotonic() - start
+    start = time.monotonic()
+    drv.scrub_value(long_value(4000, False))
+    drv.scrub_value(long_value(4000, True))
+    large = time.monotonic() - start
+    # Four times as many words. Linear time stays near four times.
+    # The old per-word split stayed near sixteen times. A one-second
+    # cap fails on a slow runner: this sample is already about 0.8 s
+    # on a desktop.
+    check(small > 0 and large < small * 10,
+          "scrub reads a long value in linear time "
+          "(%.2fs, then %.2fs)" % (small, large))
     check(all(drv.scrub_value(v) == v for v in
               ('"\\x110000"', 'L"\\xDEADBEEF"', '"\\x00" "abcdef"')),
           "scrub decodes an escape too large for a character")
