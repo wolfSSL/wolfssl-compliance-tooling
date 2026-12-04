@@ -108,7 +108,7 @@
 # The driver path is derived from this fragment's own location, so a product
 # that vendors share/ into tools/sbom/ needs no path configuration.
 #
-# Source-list staging uses $(CURDIR)/.<target>-wolfssl-compliance-tooling-srcs.txt (not mktemp),
+# Source-list staging uses $(CURDIR)/.<encoded target>-wolfssl-compliance-tooling-srcs.txt (not mktemp),
 # and CFLAGS staging the matching -cflags.txt.
 # GNU Make expands $${TMPDIR:-/tmp} as an empty Make variable named
 # "TMPDIR:-/tmp", which produced "/wolfssl-compliance-tooling-srcs.XXXXXX" and broke every
