@@ -118,6 +118,8 @@ def unit_tests():
             '#define R (SIZE /8)\n'
             '#define ARR { N /2, N /4 }\n'
             '#define AVG (SUM /COUNT)\n'
+            '#define WORDS (LEN /sizeof(word32))\n'
+            '#define BYTES (BITS /8u + N /0x10UL)\n'
             '#define DELIMS "/", "-"\n'
             "#define ESC '\\033'\n"
             '#define WOLFSSL_COMMON_NAME "/CN="\n'
@@ -159,7 +161,7 @@ def unit_tests():
             ("an unclosed comment", lambda n: "/* " * n, 2000),
             ("a star run", lambda n: "*" * n, 4000),
             ("escaped apostrophes", lambda n: "x '" + "a\\'" * n, 2000),
-            ("closing parens", lambda n: "x /a(" + ")" * n + "x", 4000)):
+            ("closing parens", lambda n: "x /sizeof(" + ")" * n + "x", 4000)):
         small, large = best(make(n)), best(make(4 * n))
         check(large < max(small, 0.005) * 10,
               "scrub reads %s in linear time (%.3fs, then %.3fs)"
