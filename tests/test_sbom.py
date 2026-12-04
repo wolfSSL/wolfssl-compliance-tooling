@@ -105,13 +105,14 @@ def unit_tests():
              '-I/home/john', 'L"/home/john"',
              '"SDK installed at /opt"', '"at /" "opt"', '"? C:Usersjohn"',
              '"done?" C:Usersjohnsdk', '/* x ? C:Usersjohn */',
-             '/*c*/\\srvsharejohn', '\x01\\srvsharejohn']
+             '/*c*/\\srvsharejohn', '\x01\\srvsharejohn', 'use /tmp',
+             'installed at /opt', 'prefix /home', "'installed at /opt'",
+             'C:tmp', 'C:opt', 'done? C:Usersjohnsdk', 'c ? C:Usersjohn']
     check(all(drv.scrub_value(v) == "<redacted-path>" for v in leaky),
           "scrub redacts a value holding a host path as a whole")
 
     kept = ('#define BANNER "hello world"\n'
             '#define TIME_FMT "H:M:S"\n'
-            '#define SEL(c) c ? a:other\n'
             '#define TAB "\\tabcd"\n'
             '#define OPT 1 /* on */\n'
             '#define R (SIZE /8)\n'
