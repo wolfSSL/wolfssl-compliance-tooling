@@ -40,24 +40,24 @@ the driver.
 
 Composition (pick one):
 
-- `--srcs-file PATH` — the source files compiled into the artifact (tier E).
-- `--lib PATH` — the built library to hash (tier R/L/S).
-- `--no-artifact-hash` — record a placeholder checksum when no hashable
+- `--srcs-file PATH`: the source files compiled into the artifact (tier E).
+- `--lib PATH`: the built library to hash (tier R/L/S).
+- `--no-artifact-hash`: record a placeholder checksum when no hashable
   artefact exists (a FIPS canister or a kernel module). Do not pass `--lib`
   or `--srcs-file` with it. gen-sbom accepts one checksum source. Never
   substitute a source list for a certified artifact.
 
 Config (choose one):
 
-- `--cflags="..."` — raw CFLAGS; the driver expands the `-D` tokens through the
+- `--cflags="..."`: raw CFLAGS; the driver expands the `-D` tokens through the
   host compiler. Use the `=` form so a leading-dash value is not read as a flag.
-- `--options-h PATH` — a pre-expanded flat `#define` header, used verbatim.
-- `--user-settings PATH` — path to `wolfssl/wolfcrypt/settings.h`. Also pass
+- `--options-h PATH`: a pre-expanded flat `#define` header, used verbatim.
+- `--user-settings PATH`: path to `wolfssl/wolfcrypt/settings.h`. Also pass
   `--user-settings-include DIR` (the directory that contains `user_settings.h`)
   and `--user-settings-define WOLFSSL_USER_SETTINGS`. The autotools fragment
   takes `SBOM_USER_SETTINGS`, `SBOM_USER_SETTINGS_INCLUDES` and
   `SBOM_USER_SETTINGS_DEFINES`.
-- `--source-only` — no build-config macros (for example a Kconfig-driven build).
+- `--source-only`: no build-config macros (for example a Kconfig-driven build).
 
 A product that shares one `user_settings.h` with wolfSSL captures wolfSSL's
 macros along with its own. Pass `--macro-prefix PREFIX` (repeatable; Make and

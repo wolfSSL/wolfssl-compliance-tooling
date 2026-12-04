@@ -76,13 +76,13 @@ def validate_cyclonedx(path, d, name_prefix, min_properties, require_deps):
     if min_properties is not None and len(props) < min_properties:
         fail(path, f"metadata.component.properties has {len(props)} entries, "
                    f"need at least {min_properties} (config capture likely "
-                   f"empty — check --options-h vs --cflags)")
+                   f"empty, check --options-h vs --cflags)")
     all_comps = list(flatten_components(d.get("components")))
     for dep_name in require_deps:
         if not all_comps:
             fail(path, "components[] is empty but --require-dep-version "
                        f"{dep_name!r} was requested (dependency graph "
-                       "missing — check DEP_WOLFSSL / DEP_WOLFCRYPT wiring)")
+                       "missing, check DEP_WOLFSSL / DEP_WOLFCRYPT wiring)")
         matches = [c for c in all_comps if c.get("name") == dep_name]
         if not matches:
             fail(path, f"required dependency component {dep_name!r} missing")
