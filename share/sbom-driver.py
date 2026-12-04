@@ -23,9 +23,15 @@ Config (choose one):
                      compiler and scrubbed of absolute paths. An empty value
                      is a configuration with no -D tokens. Pair it with
                      --settings-h so the capture also sees the header those
-                     tokens are interpreted by. An empty value with no
-                     --settings-h warns on stderr and still generates.
+                     tokens are interpreted by. CFLAGS with no -D token
+                     and no --settings-h warn on stderr and still generate.
                      Omit --cflags to choose another config mode.
+                     Deprecated: the string is split on whitespace, so a
+                     quoted -D value with a space in it is torn apart.
+  --cflags-file PATH
+                     CFLAGS one token per line, read without any quoting
+                     or escaping. Surrounding whitespace and blank lines
+                     are dropped. Otherwise the same as --cflags.
   --options-h PATH   A pre-expanded flat #define header, used verbatim (scrubbed).
   --user-settings P  Path to wolfssl/wolfcrypt/settings.h. Also pass
                      --user-settings-include and
@@ -53,10 +59,40 @@ import tempfile
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 
-_ABS_PATH_POSIX = re.compile(r'^/[^ ]+')
+_ABS_PATH_POSIX = re.compile(r'^/+[^\s*/,;)\]}=]')
 _ABS_PATH_WINDOWS_DRIVE = re.compile(r'^[A-Za-z]:[\\/]')
 _ABS_PATH_WINDOWS_UNC = re.compile(r'^\\\\')
-_DEFINE = re.compile(r'^#define\s+(\S+)\s*(.*)$')
+# Paths a recipe shell stripped of backslashes: C:Usersx, \srvshare.
+_STRIPPED_DRIVE = re.compile(r'^[A-Za-z]:[^:\s]+$')
+_STRIPPED_UNC = re.compile(r'^\\[^\s"]{4,}$')
+# A char constant holds four characters at most, but gcc only warns.
+_LITERALS = tuple(re.compile(r'"(?:[^"\\]|\\.)*"?|' + c) for c in (
+    r"'(?:[^'\\]|\\(?:x[0-9A-Fa-f]+|[0-7]{1,3}|.)){0,4}'",
+    r"'(?:[^'\\]|\\.)*'?"))
+_ADJACENT_STRINGS = re.compile(r'"\s*"')
+_QUOTE = re.compile(r'\\?["\']')
+# C reads every hex digit of an escape, but one may be a drive letter.
+_ESCAPES = tuple(re.compile(r'\\(?:[0-7]{1,3}|x' + h
+                            + r'|u[0-9A-Fa-f]{4}|U[0-9A-Fa-f]{8}|.)')
+                 for h in ('[0-9A-Fa-f]+', '[0-9A-Fa-f]*?(?=[A-Fa-f]:)'))
+# Decoded characters kept: a slash, a slash or backslash, any printable.
+_KEEP = (lambda c: c == "/", lambda c: c in "/\\",
+         lambda c: c.isprintable() and not c.isspace())
+_COMMENT = re.compile(r'/\*+|\*+/')
+_COMMENT_START = re.compile(r'^(?:/\*+|\*+)+')
+_COMMENT_MARK = re.compile(r'/\*+|\*+/?')
+# A home directory anywhere in a value, as the CI host-path grep matches it.
+_USER_DIR = re.compile(r'/home/|/Users/|/root/|(?i::[\\/]+users[\\/])')
+# An X.509 name such as "/CN=" or "/C=US/O=wolfSSL" is not a path.
+_NAME_PART = re.compile(r'(?:/\w+=[^/\s]*)+')
+# A divisor such as /8u, /0x1F, /COUNT or /sizeof(x). Other lowercase
+# names are directories.
+_INT_SUFFIX = r'(?:[uU](?:ll|LL|[lL])?|(?:ll|LL|[lL])[uU]?)?'
+_DIVISOR = re.compile(r'/(?:(?:[0-9]+|0[xX][0-9A-F]+)' + _INT_SUFFIX
+                      + r'|[A-Z0-9_]+|sizeof\([^/\\\s)]*\))[),;]*')
+_OPERATOR = re.compile(r'^(?:[+*%&|^<>=?:,;)\]}]|-(?![A-Za-z]))[^/\\]*$')
+_DEFINE = re.compile(r'^#define\s+([\w$]+(?:\([\w$\s,.]*\))?)'
+                     r'(?:(?:(?<=\))\s*|\s+)(.*))?$')
 
 
 def is_absolute_path_token(token):
@@ -68,28 +104,150 @@ def is_absolute_path_token(token):
     )
 
 
+def _is_divisor(words, i):
+    """Return True when words[i] divides, as in {N /2, N /4} or (X /8)."""
+    w = words[i]
+    if i == 0 or not _DIVISOR.fullmatch(w):
+        return False
+    if not re.search(r"[\w)\]]$", words[i - 1]):
+        return False
+    nxt = words[i + 1] if i + 1 < len(words) else ""
+    return (w[-1] in ",;" or not nxt or bool(_OPERATOR.match(nxt))
+            or bool(re.fullmatch(r"/\*+", nxt)))
+
+
+def _unescape(esc, keep):
+    """Decode one C escape, turning a character keep rejects into a space."""
+    code = ord(esc[1])
+    if esc[1] in "01234567":
+        code = int(esc[1:], 8)
+    elif esc[1] in "xuU" and len(esc) > 2:
+        code = int(esc[2:], 16)
+    elif esc[1] not in "\\/'\"":
+        return " "
+    char = chr(code) if code < 0x110000 else " "
+    return char if keep(char) else " "
+
+
+def _blank_markers(text):
+    """Replace leftover comment markers with a space. One left-to-right pass."""
+    return _COMMENT_MARK.sub(
+        lambda m: m.group(0) if m.group(0)[0] == m.group(0)[-1] == "*"
+        else " ", text)
+
+
+def _drop_comments(text):
+    """Blank finished block comments in one left-to-right pass.
+
+    An unclosed marker stays in the tail. The search continues after
+    each finished comment.
+    """
+    parts = []
+    i = 0
+    while True:
+        start = text.find("/*", i)
+        if start < 0:
+            parts.append(text[i:])
+            break
+        parts.append(text[i:start])
+        end = text.find("*/", start + 2)
+        if end < 0:
+            parts.append(text[start:])
+            break
+        parts.append(" ")
+        i = end + 2
+    return _blank_markers("".join(parts))
+
+
+def _path_word(words, i, divide):
+    w = _COMMENT_START.sub("", words[i])
+    for w in (w, w.lstrip("\"'\\")):
+        drive = re.split(r"/\*|//", w)[0]
+        if ((is_absolute_path_token(w) or _STRIPPED_DRIVE.match(drive))
+                and not _NAME_PART.fullmatch(w)
+                and not (divide and _is_divisor(words, i))):
+            return True
+    return False
+
+
+def _holds_path(text, divide=True):
+    uncommented = _drop_comments(text)
+    for words in (text.split(), uncommented.split()):
+        # A divisor never shares a value with another slash-bearing word.
+        ok = divide and not any("/" in t or "\\" in t for t in words
+                                if not _DIVISOR.fullmatch(t)
+                                and not _COMMENT.fullmatch(t))
+        if any(_path_word(words, i, ok) for i in range(len(words))):
+            return True
+    return False
+
+
+def _views(val):
+    """Return the readings of val that scrub_value checks for a path."""
+    plain = "".join(c if c.isprintable() else " " for c in val)
+    views = (_QUOTE.sub(" ", plain),
+             _QUOTE.sub("", _ADJACENT_STRINGS.sub("", plain)))
+    return views + tuple(e.sub(lambda m, k=k: _unescape(m.group(0), k), v)
+                         for v in views for e in _ESCAPES for k in _KEEP)
+
+
+def _strings(val, lit):
+    """Return the string literals of val, with any other word as a comma."""
+    out, end = [], 0
+    for m in lit.finditer(val):
+        if m.group(0)[0] == '"':
+            out += [re.sub(r"\S+", ",", val[end:m.start()]), m.group(0)]
+            end = m.end()
+    return "".join(out)
+
+
+def scrub_value(val):
+    """Redact a macro value that holds an absolute host path, as a whole.
+
+    A path may hold spaces, quotes or dashes, so no part of the value is kept.
+    """
+    # A quote may end a word or sit inside a path, and C joins adjacent
+    # literals, so each reading is checked, raw and with escapes decoded.
+    if _USER_DIR.search(val) or any(_USER_DIR.search(v) or _holds_path(v)
+                                    for v in _views(val)):
+        return "<redacted-path>"
+    # Inside a string literal, /opt is a directory and never a divisor.
+    if '"' in val and any(_holds_path(v, divide=False) for lit in _LITERALS
+                          for v in _views(_strings(val, lit))):
+        return "<redacted-path>"
+    # A stripped UNC path counts outside literals only, where a leading
+    # backslash is not an escape such as "\tabcd".
+    plain = "".join(c if c.isprintable() else " " for c in val)
+    for lit in _LITERALS:
+        bare = lit.sub(" ", plain)
+        if any(_STRIPPED_UNC.match(w.lstrip("'"))
+               for t in (bare, _drop_comments(bare)) for w in t.split()):
+            return "<redacted-path>"
+    return val
+
+
 def scrub_defines(text):
-    """Redact absolute-path tokens from a flat #define header text.
+    """Redact absolute host paths from a flat #define header text.
 
     A macro value that is (or contains) an absolute path would otherwise make
     the SBOM machine-specific and leak the local file system. The macro name is
     kept, so the configuration record stays complete.
     """
     out = []
-    for line in text.splitlines():
+    # Split on line breaks only: a value may hold U+2028 or a form feed.
+    lines = re.split(r"\r\n|\r|\n", text)
+    if lines and lines[-1] == "":
+        lines.pop()
+    for line in lines:
         m = _DEFINE.match(line)
         if not m:
-            out.append(line)
+            out.append(scrub_value(line) if line else line)
             continue
-        name, val = m.group(1), m.group(2)
+        name, val = m.group(1), m.group(2) or ""
         if val == "":
             out.append(line)
             continue
-        toks = []
-        for t in val.split(" "):
-            core = t.replace('"', '')
-            toks.append("<redacted-path>" if is_absolute_path_token(core) else t)
-        out.append("#define " + name + " " + " ".join(toks))
+        out.append("#define " + name + " " + scrub_value(val))
     return "\n".join(out) + "\n"
 
 
@@ -176,14 +334,44 @@ def split_cflags(cflags):
     recipe, so the shell has already removed one layer of quoting. Re-lexing it
     as shell words would strip a second layer, and shlex's POSIX escape
     handling would eat the backslashes out of Windows paths --
-    -DPICO_SDK_PATH=C:\\Users\\ci\\sdk becomes C:Userscisdk, which is both
-    wrong and no longer matched by the absolute-path scrub, so a mangled host
-    path would leak into the SBOM.
+    -DPICO_SDK_PATH=C:\\Users\\ci\\sdk becomes C:Userscisdk.
     """
     return cflags.split()
 
 
-def capture_macros(hostcc, cflags, settings_h="", include_dirs=()):
+def load_cflags(cflags_file):
+    """Read one CFLAGS token per line, stripped; blank lines are skipped."""
+    with open(cflags_file, encoding="utf-8", errors="replace") as f:
+        return [t.strip() for t in f.read().split("\n") if t.strip()]
+
+
+def parse_cflags(toks):
+    """Return the -D flags and the -I/-isystem flags of a CFLAGS token list."""
+    defs, incs = [], []
+    i = 0
+    while i < len(toks):
+        t = toks[i]
+        if t == "-D":
+            # Separated "-D NAME"; a bare "-D" before another flag or at the
+            # end has no name and is skipped.
+            if i + 1 < len(toks) and not toks[i + 1].startswith("-"):
+                defs.append("-D" + toks[i + 1])
+                i += 1
+        elif t.startswith("-D"):
+            defs.append(t)
+        elif t in ("-I", "-isystem", "-include") and i + 1 < len(toks):
+            # Separated form: keep -I/-isystem, but never a second -include
+            # (capture_macros adds the only one we want).
+            if t != "-include":
+                incs += [t, toks[i + 1]]
+            i += 1
+        elif t.startswith("-I"):
+            incs.append(t)
+        i += 1
+    return defs, incs
+
+
+def capture_macros(hostcc, toks, settings_h="", include_dirs=()):
     """Expand a build configuration through the host compiler's -dM -E.
 
     The capture must see BOTH inputs that determine the configuration:
@@ -207,23 +395,7 @@ def capture_macros(hostcc, cflags, settings_h="", include_dirs=()):
     target.h). Every other flag is dropped: they describe code generation,
     not configuration, and cross-toolchain flags would break the host cc.
     """
-    toks = split_cflags(cflags)
-    defs, incs = [], []
-    i = 0
-    while i < len(toks):
-        t = toks[i]
-        if t.startswith("-D"):
-            defs.append(t)
-        elif t in ("-I", "-isystem", "-include") and i + 1 < len(toks):
-            # Separated form: keep -I/-isystem, but never a second -include
-            # (the settings header below is the only one we want).
-            if t != "-include":
-                incs += [t, toks[i + 1]]
-            i += 1
-        elif t.startswith("-I"):
-            incs.append(t)
-        i += 1
-
+    defs, incs = parse_cflags(toks)
     for d in include_dirs:
         incs += ["-I", d]
 
@@ -314,16 +486,21 @@ def main():
     grp.add_argument("--cflags", default=None,
                      help="Build CFLAGS; -D tokens expanded through the host "
                           "cc. An empty value is a configuration with no -D "
-                          "tokens. An empty value with no --settings-h warns. "
-                          "Omit this flag to choose another config mode.")
+                          "tokens. No -D token and no --settings-h warns. "
+                          "Omit this flag to choose another config mode. "
+                          "Deprecated in favour of --cflags-file.")
+    grp.add_argument("--cflags-file", default=None, metavar="PATH",
+                     help="Build CFLAGS one token per line, with no quoting "
+                          "or escaping. Surrounding whitespace and blank lines "
+                          "are dropped. Otherwise the same as --cflags.")
     ap.add_argument("--settings-h", default="",
-                    help="Settings header -include'd during the --cflags "
+                    help="Settings header -include'd during the CFLAGS "
                          "capture, so macros the header derives from the -D "
                          "set are recorded. Required for any product whose "
                          "configuration lives in a user_settings.h.")
     ap.add_argument("--include-dir", action="append", default=[],
                     metavar="DIR",
-                    help="Extra -I path for the --cflags capture (repeatable). "
+                    help="Extra -I path for the CFLAGS capture (repeatable). "
                          "-I/-isystem already present in CFLAGS are forwarded "
                          "automatically.")
     grp.add_argument("--options-h", default="",
@@ -460,13 +637,15 @@ def main():
                 cmd += ["--lib", args.lib]
 
         # Config.
-        if args.settings_h and args.cflags is None:
+        cflags_mode = (args.cflags is not None
+                       or args.cflags_file is not None)
+        if args.settings_h and not cflags_mode:
             # --settings-h only feeds the --cflags capture. Ignoring it in
             # silence is how a product ends up believing it recorded a
             # configuration it never captured. An empty --cflags= is a real
             # configuration, so it still reaches the capture below.
-            print("WARNING: --settings-h is only used with --cflags; "
-                  "ignoring it here.", file=sys.stderr)
+            print("WARNING: --settings-h is only used with --cflags-file "
+                  "or --cflags; ignoring it here.", file=sys.stderr)
         if args.user_settings:
             cmd += ["--user-settings", args.user_settings]
             for inc in args.user_settings_include:
@@ -481,14 +660,21 @@ def main():
                     sys.exit(f"ERROR: --options-h '{args.options_h}' does not exist.")
                 with open(args.options_h, encoding="utf-8", errors="replace") as f:
                     defines_text = f.read()
-            elif args.cflags is not None:
-                # CMake always passes --cflags=, including when DEFS is empty.
+            elif cflags_mode:
+                if args.cflags_file is not None:
+                    if not os.path.isfile(args.cflags_file):
+                        sys.exit(f"ERROR: --cflags-file '{args.cflags_file}' "
+                                 f"does not exist.")
+                    toks = load_cflags(args.cflags_file)
+                else:
+                    toks = split_cflags(args.cflags)
+                # CMake always passes CFLAGS, including when DEFS is empty.
                 # That is a real configuration when --settings-h is set. With
                 # neither -D flags nor a settings header, warn instead of
                 # recording a silent empty configuration.
-                if not args.cflags.strip() and not args.settings_h:
-                    print("WARNING: --cflags is empty and --settings-h is "
-                          "unset; the capture has no -D flags.",
+                if not parse_cflags(toks)[0] and not args.settings_h:
+                    print("WARNING: CFLAGS hold no -D flags and --settings-h "
+                          "is unset; the capture has no configuration.",
                           file=sys.stderr)
                 # A relative path is left to the compiler's -include search.
                 if (os.path.isabs(args.settings_h)
@@ -496,12 +682,12 @@ def main():
                     sys.exit(f"ERROR: --settings-h '{args.settings_h}' "
                              f"does not exist.")
                 defines_text = capture_macros(
-                    args.hostcc, args.cflags,
+                    args.hostcc, toks,
                     settings_h=args.settings_h,
                     include_dirs=args.include_dir)
             else:
-                sys.exit("ERROR: pass one of --cflags, --options-h, "
-                         "--user-settings, or --source-only.")
+                sys.exit("ERROR: pass one of --cflags-file, --cflags, "
+                         "--options-h, --user-settings, or --source-only.")
             if not args.no_scrub and not args.source_only:
                 defines_text = scrub_defines(defines_text)
             fd, defines_path = tempfile.mkstemp(prefix="wolfssl-compliance-tooling-defs-", suffix=".h")

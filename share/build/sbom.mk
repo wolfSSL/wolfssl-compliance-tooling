@@ -16,9 +16,11 @@
 # Config - set one:
 #   SBOM_CFLAGS      Build CFLAGS whose -D tokens describe the config.
 #                    The driver keeps the -D tokens and forwards -I/-isystem;
-#                    all other flags are dropped. An empty value still
-#                    forwards --cflags= unless another config mode is set.
-#                    The driver warns when that value is empty and
+#                    all other flags are dropped. The recipe shell splits
+#                    it into the tokens the compiler sees and the driver
+#                    reads them from a file. An empty value still captures
+#                    the config unless another config mode is set.
+#                    The driver warns when it holds no -D token and
 #                    SBOM_SETTINGS_H is unset.
 #   SBOM_OPTIONS_H   A pre-expanded flat #define header (verbatim, scrubbed).
 #   SBOM_USER_SETTINGS  Path to wolfssl/wolfcrypt/settings.h. Also set
@@ -110,7 +112,8 @@
 # The driver path is derived from this fragment's own location, so a product
 # that vendors share/ into tools/sbom/ needs no path configuration.
 #
-# Source-list staging uses $(CURDIR)/.<target>-wolfssl-compliance-tooling-srcs.txt (not mktemp).
+# Source-list staging uses $(CURDIR)/.<encoded target>-wolfssl-compliance-tooling-srcs.txt (not mktemp),
+# and CFLAGS staging the matching -cflags.txt.
 # GNU Make expands $${TMPDIR:-/tmp} as an empty Make variable named
 # "TMPDIR:-/tmp", which produced "/wolfssl-compliance-tooling-srcs.XXXXXX" and broke every
 # host. The CURDIR file is .gitignore'd; avoid parallel make -j of the *same*
@@ -150,6 +153,13 @@ ifeq ($(SBOM_TAB),)
 $(error sbom.mk needs a POSIX shell with printf to build its recipes)
 endif
 
+# Staging file $(2) for SBOM target $(1).
+# "_" becomes "__" and "/" becomes "_." so each target keeps its own file.
+wolfssl_compliance_tooling_stage = $(CURDIR)/.$(subst /,_.,$(subst _,__,$(1)))-wolfssl-compliance-tooling-$(2).txt
+
+# Non-empty when the rule with variable prefix $(1) captures CFLAGS.
+wolfssl_compliance_tooling_cflags_mode = $(or $(strip $($(1)CFLAGS)),$(if $(or $($(1)OPTIONS_H),$($(1)USER_SETTINGS),$(filter 1,$($(1)SOURCE_ONLY))),,1))
+
 define wolfssl_compliance_tooling_sbom_rule
 .PHONY: $(1)
 $(1): $($(2)PREREQS)
@@ -163,10 +173,11 @@ $(SBOM_TAB)@if [ "$($(2)NO_ARTIFACT_HASH)" = "1" ]; then \
         $(if $(and $(strip $($(2)SRCS)),$($(2)LIB)),{ echo "ERROR: set $(2)SRCS or $(2)LIB but not both"; exit 1; };) \
     fi
 $(SBOM_TAB)@set -e; \
+    trap 'rm -f "$(call wolfssl_compliance_tooling_stage,$(1),srcs)" "$(call wolfssl_compliance_tooling_stage,$(1),cflags)"' EXIT INT TERM HUP; \
     if [ -n "$(strip $($(2)SRCS))" ]; then \
-        trap 'rm -f "$(CURDIR)/.$(1)-wolfssl-compliance-tooling-srcs.txt"' EXIT INT TERM HUP; \
-        printf '%s\n' $($(2)SRCS) > "$(CURDIR)/.$(1)-wolfssl-compliance-tooling-srcs.txt"; \
+        printf '%s\n' $($(2)SRCS) > "$(call wolfssl_compliance_tooling_stage,$(1),srcs)"; \
     fi; \
+    $(if $(call wolfssl_compliance_tooling_cflags_mode,$(2)),printf '%s\n' $$($(2)CFLAGS) > "$(call wolfssl_compliance_tooling_stage,$(1),cflags)";) \
     dep_ver=""; \
     if [ -n "$($(2)DEP_VERSION)" ]; then \
         for dv in $($(2)DEP_VERSION); do \
@@ -208,11 +219,11 @@ $(SBOM_TAB)@set -e; \
         --skip-missing \
         $(if $(filter 1,$($(2)NO_ARTIFACT_HASH)),--no-artifact-hash) \
         $(if $(filter 1,$($(2)NO_ARTIFACT_HASH)),, \
-            $(if $(strip $($(2)SRCS)),--srcs-file "$(CURDIR)/.$(1)-wolfssl-compliance-tooling-srcs.txt")) \
+            $(if $(strip $($(2)SRCS)),--srcs-file "$(call wolfssl_compliance_tooling_stage,$(1),srcs)")) \
         $(if $(filter 1,$($(2)NO_ARTIFACT_HASH)),, \
             $(if $($(2)LIB),--lib "$($(2)LIB)")) \
         $(if $(filter 1,$($(2)SOURCE_ONLY)),--source-only) \
-        $(if $($(2)CFLAGS),--cflags="$$($(2)CFLAGS)",$(if $(or $($(2)OPTIONS_H),$($(2)USER_SETTINGS),$(filter 1,$($(2)SOURCE_ONLY))),,--cflags=)) \
+        $(if $(call wolfssl_compliance_tooling_cflags_mode,$(2)),--cflags-file "$(call wolfssl_compliance_tooling_stage,$(1),cflags)") \
         $(if $($(2)SETTINGS_H),--settings-h "$($(2)SETTINGS_H)") \
         $(foreach d,$($(2)INCLUDE_DIRS),--include-dir "$(d)") \
         $(if $($(2)OPTIONS_H),--options-h "$($(2)OPTIONS_H)") \

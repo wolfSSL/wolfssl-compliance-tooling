@@ -16,9 +16,13 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 COMPDB = os.path.join(REPO, "share", "frontends", "compdb_sbom.py")
 
 # Stands in for sbom-driver and writes its argv, one per line, to STUB_ARGV.
-_STUB = """import os, sys
+_STUB = """import os, shutil, sys
+argv = sys.argv[1:]
 with open(os.environ['STUB_ARGV'], 'w') as f:
-    f.write('\\n'.join(sys.argv[1:]))
+    f.write('\\n'.join(argv))
+if '--cflags-file' in argv:
+    shutil.copy(argv[argv.index('--cflags-file') + 1],
+                os.environ['STUB_ARGV'] + '.cflags')
 """
 
 
@@ -55,6 +59,10 @@ class CompdbCase(unittest.TestCase):
 
     def driver_argv(self):
         with open(self.argv_path) as f:
+            return f.read().splitlines()
+
+    def driver_cflags(self):
+        with open(self.argv_path + ".cflags") as f:
             return f.read().splitlines()
 
 
@@ -135,13 +143,30 @@ class TestForwarding(CompdbCase):
                      ("--dep-version", "wolfssl=5.9.2"),
                      ("--dep-version", "wolfcrypt=5.9.2")):
             self.assertIn(pair, pairs)
-        self.assertIn("--cflags=-DFOO=1", argv)
+        self.assertEqual(self.driver_cflags(), ["-DFOO=1"])
 
     def test_no_defines_passes_empty_cflags(self):
         self.write_db([("a.c", [])])
         r = self.run_compdb()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertIn("--cflags=", self.driver_argv())
+        self.assertIn("--cflags-file", self.driver_argv())
+        self.assertEqual(self.driver_cflags(), [])
+
+    def test_spaced_define_stays_one_token(self):
+        self.write_db([("a.c", ['-DMSG="hello world"', "-DFOO=1"])])
+        r = self.run_compdb()
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.driver_cflags(),
+                         ["-DFOO=1", '-DMSG="hello world"'])
+        argv = self.driver_argv()
+        self.assertFalse(
+            os.path.exists(argv[argv.index("--cflags-file") + 1]))
+
+    def test_define_with_a_line_break_fails(self):
+        self.write_db([("a.c", ["-DMSG=a\nb"])])
+        r = self.run_compdb()
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("line break", r.stderr)
 
     def test_options_h_replaces_cflags(self):
         self.write_db([("a.c", ["-DFOO=1"])])

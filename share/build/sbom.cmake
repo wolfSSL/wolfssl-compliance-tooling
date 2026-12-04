@@ -20,6 +20,7 @@
 #
 # Composition, one of: TARGETS <tgt>... (hash the source set), LIB <path>
 # (hash the built library), or NO_ARTIFACT_HASH alone.
+# DEFS takes one define per list element.
 #
 # Optional arguments:
 #   SBOM_GEN <path>   Path to gen-sbom (default: driver auto-discovery).
@@ -369,14 +370,29 @@ function(wolfssl_compliance_tooling_add_sbom)
         set(_cflags "")
         list(REMOVE_DUPLICATES SB_DEFS)
         foreach(_d IN LISTS SB_DEFS)
+            if(_d MATCHES "[\r\n]")
+                message(FATAL_ERROR
+                    "wolfssl_compliance_tooling_add_sbom: DEFS element '${_d}' "
+                    "holds a line break; pass one define per element")
+            endif()
+            string(REGEX REPLACE "\"([^\"\\\\]|\\\\.)*\"|'([^'\\\\]|\\\\.)'"
+                "" _unquoted "${_d}")
+            if(_unquoted MATCHES "[ \t]-[-A-Za-z]")
+                message(WARNING
+                    "wolfssl_compliance_tooling_add_sbom: DEFS element '${_d}' "
+                    "looks like several flags and is recorded as one define "
+                    "(separate_arguments() splits a flag string)")
+            endif()
             if(NOT _d STREQUAL "")
                 string(REGEX REPLACE "^-D" "" _d "${_d}")
-                set(_cflags "${_cflags} -D${_d}")
+                string(APPEND _cflags "-D${_d}\n")
             endif()
         endforeach()
-        string(STRIP "${_cflags}" _cflags)
-        list(APPEND _cmd "--cflags=${_cflags}")
-        # Only meaningful alongside --cflags: the driver warns and ignores
+        set(_cflags_file
+            "${CMAKE_CURRENT_BINARY_DIR}/_sbom_cflags-${SB_TARGET_NAME}-$<CONFIG>.txt")
+        file(GENERATE OUTPUT ${_cflags_file} CONTENT "${_cflags}")
+        list(APPEND _cmd --cflags-file ${_cflags_file})
+        # Only meaningful alongside --cflags-file: the driver warns and ignores
         # them otherwise.
         if(SB_SETTINGS_H)
             list(APPEND _cmd --settings-h ${SB_SETTINGS_H})
