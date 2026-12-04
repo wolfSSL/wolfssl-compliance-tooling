@@ -107,7 +107,8 @@ def unit_tests():
              '"done?" C:Usersjohnsdk', '/* x ? C:Usersjohn */',
              '/*c*/\\srvsharejohn', '\x01\\srvsharejohn', 'use /tmp',
              'installed at /opt', 'prefix /home', "'installed at /opt'",
-             'C:tmp', 'C:opt', 'done? C:Usersjohnsdk', 'c ? C:Usersjohn']
+             'C:tmp', 'C:opt', 'done? C:Usersjohnsdk', 'c ? C:Usersjohn',
+             'X /0xcafe', 'X /8lll', 'X /8lib', 'X /0xdir']
     check(all(drv.scrub_value(v) == "<redacted-path>" for v in leaky),
           "scrub redacts a value holding a host path as a whole")
 
@@ -161,7 +162,8 @@ def unit_tests():
             ("an unclosed comment", lambda n: "/* " * n, 2000),
             ("a star run", lambda n: "*" * n, 4000),
             ("escaped apostrophes", lambda n: "x '" + "a\\'" * n, 2000),
-            ("closing parens", lambda n: "x /sizeof(" + ")" * n + "x", 4000)):
+            ("closing parens", lambda n: "x /sizeof(" + ")" * n + "x", 4000),
+            ("a digit run", lambda n: "x /" + "1" * n + "x", 4000)):
         small, large = best(make(n)), best(make(4 * n))
         check(large < max(small, 0.005) * 10,
               "scrub reads %s in linear time (%.3fs, then %.3fs)"
