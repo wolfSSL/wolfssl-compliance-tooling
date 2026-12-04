@@ -125,7 +125,7 @@ def _unescape(esc, keep):
     return char if keep(char) else " "
 
 
-def _is_stripped_drive(words, i, token):
+def _is_stripped_drive(words, i, token, code):
     """Return True for a drive path that lost its backslashes.
 
     C:Usersx is such a path. In `c ? a:other` the colon belongs to the
@@ -133,7 +133,7 @@ def _is_stripped_drive(words, i, token):
     """
     if not _STRIPPED_DRIVE.match(token):
         return False
-    return not (i and words[i - 1].endswith("?"))
+    return not (code and i and words[i - 1].endswith("?"))
 
 
 def _blank_markers(text):
@@ -164,6 +164,9 @@ def _blank_markers(text):
                 parts.append(" ")
                 i = j + 1
                 continue
+            parts.append(text[cand:j])
+            i = j
+            continue
         parts.append(text[cand])
         i = cand + 1
     return "".join(parts)
@@ -192,11 +195,12 @@ def _drop_comments(text):
     return _blank_markers("".join(parts))
 
 
-def _path_word(words, i, divide):
+def _path_word(words, i, divide, code):
     w = _COMMENT_START.sub("", words[i])
     for w in (w, w.lstrip("\"'\\")):
         drive = re.split(r"/\*|//", w)[0]
-        if ((is_absolute_path_token(w) or _is_stripped_drive(words, i, drive))
+        if ((is_absolute_path_token(w)
+             or _is_stripped_drive(words, i, drive, code))
                 and not _NAME_PART.fullmatch(w)
                 and not (divide and _is_divisor(words, i))):
             return True
@@ -210,7 +214,7 @@ def _holds_path(text, divide=True):
         ok = divide and not any("/" in t or "\\" in t for t in words
                                 if not _DIVISOR.fullmatch(t)
                                 and not _COMMENT.fullmatch(t))
-        if any(_path_word(words, i, ok) for i in range(len(words))):
+        if any(_path_word(words, i, ok, divide) for i in range(len(words))):
             return True
     return False
 
