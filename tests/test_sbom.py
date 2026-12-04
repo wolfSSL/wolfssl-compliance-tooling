@@ -103,7 +103,7 @@ def unit_tests():
              '\'ab"cd\' \\srvsharejohn "z"', '"\\042/\\x68ome/john"',
              '"//*/home/john"', '/*c*//home/john', '"\x01/home/john"',
              '-I/home/john', 'L"/home/john"',
-             '"SDK installed at /opt"', '"at /" "opt"']
+             '"SDK installed at /opt"', '"at /" "opt"', '"? C:Usersjohn"']
     check(all(drv.scrub_value(v) == "<redacted-path>" for v in leaky),
           "scrub redacts a value holding a host path as a whole")
 
@@ -147,10 +147,12 @@ def unit_tests():
     start = time.monotonic()
     drv.scrub_value(long_value(1000, False))
     drv.scrub_value(long_value(1000, True))
+    drv.scrub_value("*" * 2000)
     small = time.monotonic() - start
     start = time.monotonic()
     drv.scrub_value(long_value(4000, False))
     drv.scrub_value(long_value(4000, True))
+    drv.scrub_value("*" * 8000)
     large = time.monotonic() - start
     # Four times as many words. Linear time stays near four times.
     # The old per-word split stayed near sixteen times. A one-second
