@@ -68,7 +68,7 @@ _STRIPPED_UNC = re.compile(r'^\\[^\s"]{4,}$')
 # A char constant holds four characters at most, but gcc only warns.
 _LITERALS = tuple(re.compile(r'"(?:[^"\\]|\\.)*"?|' + c) for c in (
     r"'(?:[^'\\]|\\(?:x[0-9A-Fa-f]+|[0-7]{1,3}|.)){0,4}'",
-    r"'(?:[^'\\]|\\.)*'"))
+    r"'(?:[^'\\]|\\.)*'?"))
 _ADJACENT_STRINGS = re.compile(r'"\s*"')
 _QUOTE = re.compile(r'\\?["\']')
 # C reads every hex digit of an escape, but one may be a drive letter.
@@ -80,12 +80,13 @@ _KEEP = (lambda c: c == "/", lambda c: c in "/\\",
          lambda c: c.isprintable() and not c.isspace())
 _COMMENT = re.compile(r'/\*+|\*+/')
 _COMMENT_START = re.compile(r'^(?:/\*+|\*+)+')
+_COMMENT_MARK = re.compile(r'/\*+|\*+/?')
 # A home directory anywhere in a value, as the CI host-path grep matches it.
 _USER_DIR = re.compile(r'/home/|/Users/|/root/|(?i::[\\/]+users[\\/])')
 # An X.509 name such as "/CN=" or "/C=US/O=wolfSSL" is not a path.
 _NAME_PART = re.compile(r'(?:/\w+=[^/\s]*)+')
 # A divisor that looks like a path: the /8 in (X /8 + 1), /COUNT, /sizeof(x).
-_DIVISOR = re.compile(r'/\w+(?:\([^/\\\s]*\))?[),;]*')
+_DIVISOR = re.compile(r'/\w+(?:\([^/\\\s)]*\))?[),;]*')
 _OPERATOR = re.compile(r'^(?:[+*%&|^<>=?:,;)\]}]|-(?![A-Za-z]))[^/\\]*$')
 _DEFINE = re.compile(r'^#define\s+([\w$]+(?:\([\w$\s,.]*\))?)'
                      r'(?:(?:(?<=\))\s*|\s+)(.*))?$')
@@ -138,38 +139,9 @@ def _is_stripped_drive(words, i, token, code):
 
 def _blank_markers(text):
     """Replace leftover comment markers with a space. One left-to-right pass."""
-    parts = []
-    i = 0
-    n = len(text)
-    while i < n:
-        slash = text.find("/", i)
-        star = text.find("*", i)
-        if slash < 0 and star < 0:
-            parts.append(text[i:])
-            break
-        cand = slash if star < 0 or (slash >= 0 and slash < star) else star
-        parts.append(text[i:cand])
-        if text.startswith("/*", cand):
-            j = cand + 2
-            while j < n and text[j] == "*":
-                j += 1
-            parts.append(" ")
-            i = j
-            continue
-        if text[cand] == "*":
-            j = cand + 1
-            while j < n and text[j] == "*":
-                j += 1
-            if j < n and text[j] == "/":
-                parts.append(" ")
-                i = j + 1
-                continue
-            parts.append(text[cand:j])
-            i = j
-            continue
-        parts.append(text[cand])
-        i = cand + 1
-    return "".join(parts)
+    return _COMMENT_MARK.sub(
+        lambda m: m.group(0) if m.group(0)[0] == m.group(0)[-1] == "*"
+        else " ", text)
 
 
 def _drop_comments(text):
@@ -207,14 +179,15 @@ def _path_word(words, i, divide, code):
     return False
 
 
-def _holds_path(text, divide=True):
+def _holds_path(text, divide=True, ternary=True):
     uncommented = _drop_comments(text)
     for words in (text.split(), uncommented.split()):
         # A divisor never shares a value with another slash-bearing word.
         ok = divide and not any("/" in t or "\\" in t for t in words
                                 if not _DIVISOR.fullmatch(t)
                                 and not _COMMENT.fullmatch(t))
-        if any(_path_word(words, i, ok, divide) for i in range(len(words))):
+        if any(_path_word(words, i, ok, divide and ternary)
+               for i in range(len(words))):
             return True
     return False
 
@@ -245,7 +218,11 @@ def scrub_value(val):
     """
     # A quote may end a word or sit inside a path, and C joins adjacent
     # literals, so each reading is checked, raw and with escapes decoded.
-    if _USER_DIR.search(val) or any(_USER_DIR.search(v) or _holds_path(v)
+    # A "?" in a literal or comment does not start a conditional.
+    ternary = all(_drop_comments(lit.sub(" ", val)).count("?")
+                  == val.count("?") for lit in _LITERALS)
+    if _USER_DIR.search(val) or any(_USER_DIR.search(v)
+                                    or _holds_path(v, ternary=ternary)
                                     for v in _views(val)):
         return "<redacted-path>"
     # Inside a string literal, /opt is a directory and never a divisor.
@@ -254,9 +231,11 @@ def scrub_value(val):
         return "<redacted-path>"
     # A stripped UNC path counts outside literals only, where a leading
     # backslash is not an escape such as "\tabcd".
+    plain = "".join(c if c.isprintable() else " " for c in val)
     for lit in _LITERALS:
+        bare = lit.sub(" ", plain)
         if any(_STRIPPED_UNC.match(w.lstrip("'"))
-               for w in lit.sub(" ", val).split()):
+               for t in (bare, _drop_comments(bare)) for w in t.split()):
             return "<redacted-path>"
     return val
 

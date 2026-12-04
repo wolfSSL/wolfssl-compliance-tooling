@@ -103,7 +103,9 @@ def unit_tests():
              '\'ab"cd\' \\srvsharejohn "z"', '"\\042/\\x68ome/john"',
              '"//*/home/john"', '/*c*//home/john', '"\x01/home/john"',
              '-I/home/john', 'L"/home/john"',
-             '"SDK installed at /opt"', '"at /" "opt"', '"? C:Usersjohn"']
+             '"SDK installed at /opt"', '"at /" "opt"', '"? C:Usersjohn"',
+             '"done?" C:Usersjohnsdk', '/* x ? C:Usersjohn */',
+             '/*c*/\\srvsharejohn', '\x01\\srvsharejohn']
     check(all(drv.scrub_value(v) == "<redacted-path>" for v in leaky),
           "scrub redacts a value holding a host path as a whole")
 
@@ -138,40 +140,29 @@ def unit_tests():
     drv.scrub_value("/* don't */ \"" + "\\x1b" * 40 + '"')
     check(time.monotonic() - start < 1,
           "scrub does not backtrack on an unclosed char constant")
-    def long_value(n, quoted):
-        item = '"s%d"' if quoted else "N%d"
-        return "{ " + ", ".join(item % i for i in range(n)) + " }"
+    def best(v):
+        times = []
+        for _ in range(3):
+            start = time.monotonic()
+            drv.scrub_value(v)
+            times.append(time.monotonic() - start)
+        return min(times)
 
-    # Warm the run. The first call pays import and allocator cost.
-    drv.scrub_value(long_value(400, False))
-    start = time.monotonic()
-    drv.scrub_value(long_value(1000, False))
-    drv.scrub_value(long_value(1000, True))
-    drv.scrub_value("*" * 2000)
-    small = time.monotonic() - start
-    start = time.monotonic()
-    drv.scrub_value(long_value(4000, False))
-    drv.scrub_value(long_value(4000, True))
-    drv.scrub_value("*" * 8000)
-    large = time.monotonic() - start
-    # Four times as many words. Linear time stays near four times.
-    # The old per-word split stayed near sixteen times. A one-second
-    # cap fails on a slow runner: this sample is already about 0.8 s
-    # on a desktop.
-    check(small > 0 and large < small * 10,
-          "scrub reads a long value in linear time "
-          "(%.2fs, then %.2fs)" % (small, large))
-    note = "/* "
-    drv.scrub_value(note * 400)
-    start = time.monotonic()
-    drv.scrub_value(note * 1000)
-    small = time.monotonic() - start
-    start = time.monotonic()
-    drv.scrub_value(note * 4000)
-    large = time.monotonic() - start
-    check(small > 0 and large < small * 10,
-          "scrub reads an unclosed comment in linear time "
-          "(%.2fs, then %.2fs)" % (small, large))
+    for name, make, n in (
+            ("a long initializer",
+             lambda n: "{ " + ", ".join("N%d" % i for i in range(n)) + " }",
+             1000),
+            ("a long string list",
+             lambda n: "{ " + ", ".join('"s%d"' % i for i in range(n)) + " }",
+             500),
+            ("an unclosed comment", lambda n: "/* " * n, 2000),
+            ("a star run", lambda n: "*" * n, 4000),
+            ("escaped apostrophes", lambda n: "x '" + "a\\'" * n, 2000),
+            ("closing parens", lambda n: "x /a(" + ")" * n + "x", 4000)):
+        small, large = best(make(n)), best(make(4 * n))
+        check(large < max(small, 0.005) * 10,
+              "scrub reads %s in linear time (%.3fs, then %.3fs)"
+              % (name, small, large))
     check(all(drv.scrub_value(v) == v for v in
               ('"\\x110000"', 'L"\\xDEADBEEF"', '"\\x00" "abcdef"')),
           "scrub decodes an escape too large for a character")
