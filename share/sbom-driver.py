@@ -63,7 +63,7 @@ _ABS_PATH_POSIX = re.compile(r'^/+[^\s*/,;)\]}=]')
 _ABS_PATH_WINDOWS_DRIVE = re.compile(r'^[A-Za-z]:[\\/]')
 _ABS_PATH_WINDOWS_UNC = re.compile(r'^\\\\')
 # Paths a recipe shell stripped of backslashes: C:Usersx, \srvshare.
-_STRIPPED_DRIVE = re.compile(r'^[A-Za-z]:[^:\s]{4,}$')
+_STRIPPED_DRIVE = re.compile(r'^[A-Za-z]:[^:\s]+$')
 _STRIPPED_UNC = re.compile(r'^\\[^\s"]{4,}$')
 # A char constant holds four characters at most, but gcc only warns.
 _LITERALS = tuple(re.compile(r'"(?:[^"\\]|\\.)*"?|' + c) for c in (
@@ -85,8 +85,8 @@ _COMMENT_MARK = re.compile(r'/\*+|\*+/?')
 _USER_DIR = re.compile(r'/home/|/Users/|/root/|(?i::[\\/]+users[\\/])')
 # An X.509 name such as "/CN=" or "/C=US/O=wolfSSL" is not a path.
 _NAME_PART = re.compile(r'(?:/\w+=[^/\s]*)+')
-# A divisor that looks like a path: the /8 in (X /8 + 1), /COUNT, /sizeof(x).
-_DIVISOR = re.compile(r'/\w+(?:\([^/\\\s)]*\))?[),;]*')
+# A divisor such as /8, /COUNT or /sizeof(x). A lowercase name is a directory.
+_DIVISOR = re.compile(r'/(?:[A-Z0-9_]+|sizeof\([^/\\\s)]*\))[),;]*')
 _OPERATOR = re.compile(r'^(?:[+*%&|^<>=?:,;)\]}]|-(?![A-Za-z]))[^/\\]*$')
 _DEFINE = re.compile(r'^#define\s+([\w$]+(?:\([\w$\s,.]*\))?)'
                      r'(?:(?:(?<=\))\s*|\s+)(.*))?$')
@@ -126,17 +126,6 @@ def _unescape(esc, keep):
     return char if keep(char) else " "
 
 
-def _is_stripped_drive(words, i, token, code):
-    """Return True for a drive path that lost its backslashes.
-
-    C:Usersx is such a path. In `c ? a:other` the colon belongs to the
-    conditional expression, so a preceding "?" keeps the word.
-    """
-    if not _STRIPPED_DRIVE.match(token):
-        return False
-    return not (code and i and words[i - 1].endswith("?"))
-
-
 def _blank_markers(text):
     """Replace leftover comment markers with a space. One left-to-right pass."""
     return _COMMENT_MARK.sub(
@@ -167,27 +156,25 @@ def _drop_comments(text):
     return _blank_markers("".join(parts))
 
 
-def _path_word(words, i, divide, code):
+def _path_word(words, i, divide):
     w = _COMMENT_START.sub("", words[i])
     for w in (w, w.lstrip("\"'\\")):
         drive = re.split(r"/\*|//", w)[0]
-        if ((is_absolute_path_token(w)
-             or _is_stripped_drive(words, i, drive, code))
+        if ((is_absolute_path_token(w) or _STRIPPED_DRIVE.match(drive))
                 and not _NAME_PART.fullmatch(w)
                 and not (divide and _is_divisor(words, i))):
             return True
     return False
 
 
-def _holds_path(text, divide=True, ternary=True):
+def _holds_path(text, divide=True):
     uncommented = _drop_comments(text)
     for words in (text.split(), uncommented.split()):
         # A divisor never shares a value with another slash-bearing word.
         ok = divide and not any("/" in t or "\\" in t for t in words
                                 if not _DIVISOR.fullmatch(t)
                                 and not _COMMENT.fullmatch(t))
-        if any(_path_word(words, i, ok, divide and ternary)
-               for i in range(len(words))):
+        if any(_path_word(words, i, ok) for i in range(len(words))):
             return True
     return False
 
@@ -218,11 +205,7 @@ def scrub_value(val):
     """
     # A quote may end a word or sit inside a path, and C joins adjacent
     # literals, so each reading is checked, raw and with escapes decoded.
-    # A "?" in a literal or comment does not start a conditional.
-    ternary = all(_drop_comments(lit.sub(" ", val)).count("?")
-                  == val.count("?") for lit in _LITERALS)
-    if _USER_DIR.search(val) or any(_USER_DIR.search(v)
-                                    or _holds_path(v, ternary=ternary)
+    if _USER_DIR.search(val) or any(_USER_DIR.search(v) or _holds_path(v)
                                     for v in _views(val)):
         return "<redacted-path>"
     # Inside a string literal, /opt is a directory and never a divisor.
