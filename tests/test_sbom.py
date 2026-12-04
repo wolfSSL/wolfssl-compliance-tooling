@@ -109,7 +109,7 @@ def unit_tests():
 
     kept = ('#define BANNER "hello world"\n'
             '#define TIME_FMT "H:M:S"\n'
-            '#define SEL(c) c ? a:b\n'
+            '#define SEL(c) c ? a:other\n'
             '#define TAB "\\tabcd"\n'
             '#define OPT 1 /* on */\n'
             '#define R (SIZE /8)\n'
@@ -158,6 +158,17 @@ def unit_tests():
     # on a desktop.
     check(small > 0 and large < small * 10,
           "scrub reads a long value in linear time "
+          "(%.2fs, then %.2fs)" % (small, large))
+    note = "/* "
+    drv.scrub_value(note * 400)
+    start = time.monotonic()
+    drv.scrub_value(note * 1000)
+    small = time.monotonic() - start
+    start = time.monotonic()
+    drv.scrub_value(note * 4000)
+    large = time.monotonic() - start
+    check(small > 0 and large < small * 10,
+          "scrub reads an unclosed comment in linear time "
           "(%.2fs, then %.2fs)" % (small, large))
     check(all(drv.scrub_value(v) == v for v in
               ('"\\x110000"', 'L"\\xDEADBEEF"', '"\\x00" "abcdef"')),
