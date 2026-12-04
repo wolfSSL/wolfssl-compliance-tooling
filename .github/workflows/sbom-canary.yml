@@ -7,10 +7,14 @@ name: SBOM product canary
 # wolfBoot and wolfTPM build from their default branch, so a break there
 # also fails our share/ PRs until the product is fixed.
 #
-# wolfMQTT and wolfHSM still land through open pull requests. Those rows
-# check out the pull ref. After each pull request merges, delete its ref
+# wolfMQTT and wolfHSM pin a commit from the product pull request.
+# refs/pull/N/head can move after a force-push, and it stays live after
+# the pull request merges. When the pull request merges, delete the pin
 # so the row follows the default branch.
+# wolfMQTT 631: 53cb3322b74ea88a1c03f2bdb52b552be4aad739
 # https://github.com/wolfSSL/wolfMQTT/pull/631
+# wolfHSM 578 is closed. The pin is the head commit
+# 09650e3a93cd192625e90ca414cf9c109141d385
 # https://github.com/wolfSSL/wolfHSM/pull/578
 #
 # wolfBoot covers the plain-Make and CMake fragments. wolfTPM and wolfMQTT
@@ -51,19 +55,17 @@ jobs:
         include:
           - product: wolfboot
             repository: wolfSSL/wolfBoot
-            ref: ''
             name-prefix: wolfboot
           - product: wolftpm
             repository: wolfSSL/wolfTPM
-            ref: ''
             name-prefix: wolftpm
           - product: wolfmqtt
             repository: wolfSSL/wolfMQTT
-            ref: refs/pull/631/head
+            ref: 53cb3322b74ea88a1c03f2bdb52b552be4aad739
             name-prefix: wolfmqtt
           - product: wolfhsm
             repository: wolfSSL/wolfHSM
-            ref: refs/pull/578/head
+            ref: 09650e3a93cd192625e90ca414cf9c109141d385
             name-prefix: wolfhsm
     steps:
       - name: Checkout wolfssl-compliance-tooling
@@ -72,14 +74,6 @@ jobs:
           path: tooling
 
       - name: Checkout ${{ matrix.product }}
-        if: matrix.ref == ''
-        uses: actions/checkout@v4
-        with:
-          repository: ${{ matrix.repository }}
-          path: product
-
-      - name: Checkout ${{ matrix.product }} pull ref
-        if: matrix.ref != ''
         uses: actions/checkout@v4
         with:
           repository: ${{ matrix.repository }}
@@ -185,7 +179,7 @@ jobs:
                  test/"${NAME_PREFIX}"-*.cdx.json
                  test/"${NAME_PREFIX}"-*.spdx.json)
           if [ "${#files[@]}" -eq 0 ]; then
-            echo "ERROR: no SBOM files matched ${NAME_PREFIX}-*.cdx.json or ${NAME_PREFIX}-*.spdx.json." >&2
+            echo "ERROR: no SBOM files matched ${NAME_PREFIX}-*.cdx.json, ${NAME_PREFIX}-*.spdx.json, test/${NAME_PREFIX}-*.cdx.json, or test/${NAME_PREFIX}-*.spdx.json." >&2
             exit 1
           fi
           python3 tools/sbom/validate_sbom.py \
