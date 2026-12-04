@@ -294,6 +294,27 @@ class TestLoadLicenseText(unittest.TestCase):
         self.assertIn('empty', message.lower())
         self.assertIn('--license-text', message)
 
+    def _assert_original_pdf_hash(self, data):
+        # A pipe has no .pdf suffix, as with /dev/stdin.
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, data)
+        os.close(write_fd)
+        try:
+            text = gs.load_license_text(f'/dev/fd/{read_fd}')
+        finally:
+            os.close(read_fd)
+        digest = hashlib.sha256(data).hexdigest()
+        self.assertEqual(text, f"License agreement file. SHA-256: {digest}.")
+        self.assertNotIn('Secret', text)
+
+    def test_pdf_with_leading_whitespace_records_original_hash(self):
+        self._assert_original_pdf_hash(
+            b'\n  %PDF-1.4\n/Customer Secret\n%%EOF\n')
+
+    def test_pdf_with_utf8_bom_records_original_hash(self):
+        self._assert_original_pdf_hash(
+            b'\xef\xbb\xbf%PDF-1.4\n/Customer Secret\n%%EOF\n')
+
     def test_pdf_header_without_suffix_records_hash(self):
         # The header check exists for a PDF whose name does not end in .pdf.
         # A miss here copies the agreement into the SBOM.

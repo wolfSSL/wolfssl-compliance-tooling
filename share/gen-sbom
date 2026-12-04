@@ -31,7 +31,9 @@ from datetime import datetime, timezone
 # 1.11 A PDF passed to --license-text is recorded by its SHA-256 only.
 #      The pages, the directory, and the file name are not written, so a
 #      customer name in the path or in the agreement does not enter the
-#      SBOM. A text file is still copied into the SBOM.
+#      SBOM. A leading UTF-8 BOM or whitespace still counts as a PDF.
+#      The hash is of the original bytes. A text file is still copied
+#      into the SBOM.
 # 1.10 A build that defines WOLFSSL_ACCEPT_WEAK_ENTROPY is marked with
 #      `wolfssl:security:weak-entropy=permitted` and a
 #      `wolfssl:security:weak-entropy-note` warning (CycloneDX property,
@@ -560,13 +562,33 @@ def license_agreement_line(data):
     return f"License agreement file. SHA-256: {digest}."
 
 
+def _has_pdf_header(data):
+    """True when %PDF follows a UTF-8 BOM, leading whitespace, or both.
+
+    The hash still covers the original bytes. Only the signature check
+    skips those prefixes, so a pipe or a file with no .pdf suffix still
+    records the agreement by its SHA-256.
+    """
+    view = data
+    bom = b'\xef\xbb\xbf'
+    while True:
+        if view.startswith(bom):
+            view = view[len(bom):]
+            continue
+        stripped = view.lstrip(b' \t\r\n\f\v')
+        if len(stripped) == len(view):
+            break
+        view = stripped
+    return view.startswith(b'%PDF')
+
+
 def _is_pdf_agreement(path, data):
     """True when --license-text points at a PDF.
 
     The header check covers a PDF whose name does not end in .pdf. The
     suffix covers a file the customer named as a PDF.
     """
-    if data.startswith(b'%PDF'):
+    if _has_pdf_header(data):
         return True
     return path.lower().endswith('.pdf')
 
