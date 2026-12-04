@@ -28,6 +28,12 @@ from datetime import datetime, timezone
 # shapes because dropping --dep-liboqs did not bump it, leaving vendored
 # copies indistinguishable by the only identifier the SBOM records.
 #
+# 1.11 A PDF passed to --license-text is recorded by its SHA-256 only.
+#      The pages, the directory, and the file name are not written, so a
+#      customer name in the path or in the agreement does not enter the
+#      SBOM. A leading UTF-8 BOM or whitespace still counts as a PDF.
+#      The hash is of the original bytes. A text file is still copied
+#      into the SBOM.
 # 1.10 A build that defines WOLFSSL_ACCEPT_WEAK_ENTROPY is marked with
 #      `wolfssl:security:weak-entropy=permitted` and a
 #      `wolfssl:security:weak-entropy-note` warning (CycloneDX property,
@@ -67,7 +73,7 @@ from datetime import datetime, timezone
 #      -only/-or-later distinction cannot be inferred.
 # 1.2  Dropped --dep-liboqs (unversioned; see above).
 GEN_SBOM_TOOL_NAME = 'wolfssl-sbom-gen'
-GEN_SBOM_VERSION = '1.10'
+GEN_SBOM_VERSION = '1.11'
 
 _WEAK_ENTROPY_NOTE = (
     'WARNING: WOLFSSL_ACCEPT_WEAK_ENTROPY permits weak or deterministic '
@@ -545,15 +551,77 @@ def extract_license_refs(expr):
     return sorted(set(LICENSEREF_RE.findall(expr or '')))
 
 
+def license_agreement_line(data):
+    """One SBOM line for a license-agreement PDF.
+
+    The hash is the SHA-256 of the file bytes. The pages are not read.
+    The directory and the file name are omitted: either one can carry a
+    customer name, a person, or a home directory.
+    """
+    digest = hashlib.sha256(data).hexdigest()
+    return f"License agreement file. SHA-256: {digest}."
+
+
+def _has_pdf_header(data):
+    """True when %PDF follows a UTF-8 BOM, leading whitespace, or both.
+
+    The hash still covers the original bytes. Only the signature check
+    skips those prefixes, so a pipe or a file with no .pdf suffix still
+    records the agreement by its SHA-256.
+    """
+    view = data
+    bom = b'\xef\xbb\xbf'
+    while True:
+        if view.startswith(bom):
+            view = view[len(bom):]
+            continue
+        stripped = view.lstrip(b' \t\r\n\f\v')
+        if len(stripped) == len(view):
+            break
+        view = stripped
+    return view.startswith(b'%PDF')
+
+
+def _is_pdf_agreement(path, data):
+    """True when --license-text points at a PDF.
+
+    The header check covers a PDF whose name does not end in .pdf. The
+    suffix covers a file the customer named as a PDF.
+    """
+    if _has_pdf_header(data):
+        return True
+    return path.lower().endswith('.pdf')
+
+
 def load_license_text(path):
-    """Read the license text file given via --license-text, exit on error."""
+    """Read the file given via --license-text, exit on error.
+
+    A PDF becomes one line: the SHA-256 of the file. The path and the
+    file name are not recorded. A text file is copied into the SBOM.
+    """
     if not path:
         return None
     try:
-        with open(path) as f:
-            return f.read()
+        with open(path, 'rb') as f:
+            data = f.read()
     except OSError as e:
         sys.exit(f"ERROR: cannot read --license-text {path}: {e}")
+    if not data:
+        sys.exit(
+            f"ERROR: --license-text {path!r} is empty (0 bytes); refusing "
+            "to emit an SBOM with the empty-file SHA-256 as the "
+            "agreement hash.")
+    if _is_pdf_agreement(path, data):
+        return license_agreement_line(data)
+    # Decode the bytes already read. Opening the path again returns EOF
+    # for a pipe or for /dev/stdin, and the SBOM would record empty text.
+    try:
+        return io.TextIOWrapper(io.BytesIO(data)).read()
+    except UnicodeDecodeError:
+        sys.exit(
+            f"ERROR: --license-text {path!r} is not a PDF and is not "
+            "plain text. Pass a plain-text licence file or a PDF "
+            "agreement.")
 
 
 def build_extracted_licensing_infos(license_expr, license_text):
@@ -1730,12 +1798,13 @@ def main():
                              'for commercial licensees regenerating the SBOM '
                              'for their own product.')
     parser.add_argument('--license-text', default='',
-                        help='Path to a plain-text licence file whose '
-                             'contents are embedded in the SBOM as the '
-                             '`extractedText` for any LicenseRef-* used in '
-                             '`--license-override`.  Required by SPDX 2.3 '
-                             'validators (e.g. pyspdxtools) for any custom '
-                             'licence reference.')
+                        help='Path to a plain-text licence file or a PDF '
+                             'agreement from wolfSSL. A plain-text file is '
+                             'copied into the SBOM. A PDF records the '
+                             'SHA-256 of the file. The path, the file name, '
+                             'and the agreement text stay out of the SBOM. '
+                             'Example: --license-text '
+                             'path/to/your-license-agreement.pdf')
     # Build-configuration source: pick exactly one.
     parser.add_argument('--options-h',
                         help='Path to wolfssl/options.h for build config '
@@ -1940,11 +2009,14 @@ def main():
         sys.exit(
             "ERROR: --license-override contains a LicenseRef-* identifier "
             "but --license-text was not provided.\n"
-            "       SPDX 2.3 requires the licence text to be embedded in "
-            "hasExtractedLicensingInfos for any LicenseRef-* used in "
-            "licenseConcluded/licenseDeclared.\n"
-            "       Re-run with --license-text PATH (or "
-            "`make sbom SBOM_LICENSE_TEXT=PATH`)."
+            "       Pass a plain-text licence file. The SBOM contains "
+            "that text.\n"
+            "       Or pass a PDF agreement. The SBOM records the "
+            "SHA-256 only.\n"
+            "       Example: --license-text "
+            "path/to/your-license-agreement.pdf\n"
+            "       (or `make sbom SBOM_LICENSE_TEXT="
+            "path/to/your-license-agreement.pdf`)."
         )
 
     if args.options_h:

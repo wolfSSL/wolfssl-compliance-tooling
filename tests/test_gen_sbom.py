@@ -12,6 +12,7 @@ parse_options_h, pkg-config) which are exercised end-to-end by the
 integration tests in .github/workflows/sbom.yml.
 """
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -267,6 +268,114 @@ class TestLoadLicenseText(unittest.TestCase):
     def test_missing_file_exits(self):
         with self.assertRaises(SystemExit):
             gs.load_license_text('/no/such/path/please.txt')
+
+    def test_pipe_text_is_kept(self):
+        # The file is read once as bytes. A second open of a pipe is empty,
+        # so the text must be decoded from the bytes already read.
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, b'line one\r\nline two\n')
+        os.close(write_fd)
+        try:
+            text = gs.load_license_text(f'/dev/fd/{read_fd}')
+        finally:
+            os.close(read_fd)
+        self.assertEqual(text, 'line one\nline two\n')
+
+    def test_empty_file_exits(self):
+        with tempfile.NamedTemporaryFile('wb', suffix='.pdf',
+                                         delete=False) as f:
+            path = f.name
+        try:
+            with self.assertRaises(SystemExit) as caught:
+                gs.load_license_text(path)
+        finally:
+            os.unlink(path)
+        message = str(caught.exception)
+        self.assertIn('empty', message.lower())
+        self.assertIn('--license-text', message)
+
+    def _assert_original_pdf_hash(self, data):
+        # A pipe has no .pdf suffix, as with /dev/stdin.
+        read_fd, write_fd = os.pipe()
+        os.write(write_fd, data)
+        os.close(write_fd)
+        try:
+            text = gs.load_license_text(f'/dev/fd/{read_fd}')
+        finally:
+            os.close(read_fd)
+        digest = hashlib.sha256(data).hexdigest()
+        self.assertEqual(text, f"License agreement file. SHA-256: {digest}.")
+        self.assertNotIn('Secret', text)
+
+    def test_pdf_with_leading_whitespace_records_original_hash(self):
+        self._assert_original_pdf_hash(
+            b'\n  %PDF-1.4\n/Customer Secret\n%%EOF\n')
+
+    def test_pdf_with_utf8_bom_records_original_hash(self):
+        self._assert_original_pdf_hash(
+            b'\xef\xbb\xbf%PDF-1.4\n/Customer Secret\n%%EOF\n')
+
+    def test_pdf_header_without_suffix_records_hash(self):
+        # The header check exists for a PDF whose name does not end in .pdf.
+        # A miss here copies the agreement into the SBOM.
+        data = b'%PDF-1.7\n/Customer Secret\n%%EOF\n'
+        with tempfile.NamedTemporaryFile(suffix='.bin', delete=False) as f:
+            f.write(data)
+            path = f.name
+        try:
+            text = gs.load_license_text(path)
+        finally:
+            os.unlink(path)
+        digest = hashlib.sha256(data).hexdigest()
+        self.assertEqual(text, f"License agreement file. SHA-256: {digest}.")
+        self.assertNotIn(b'%PDF'.decode(), text)
+        self.assertNotIn('Secret', text)
+        self.assertNotIn(os.path.basename(path), text)
+
+    def test_uppercase_pdf_suffix_records_hash(self):
+        data = b'not-a-real-pdf'
+        with tempfile.NamedTemporaryFile(suffix='.PDF', delete=False) as f:
+            f.write(data)
+            path = f.name
+        try:
+            text = gs.load_license_text(path)
+        finally:
+            os.unlink(path)
+        digest = hashlib.sha256(data).hexdigest()
+        self.assertEqual(text, f"License agreement file. SHA-256: {digest}.")
+        self.assertNotIn('not-a-real-pdf', text)
+
+    def test_pdf_suffix_without_header_records_hash(self):
+        # A file the customer named as a PDF is recorded, not decoded.
+        data = b'not-a-real-pdf'
+        with tempfile.NamedTemporaryFile(suffix='.pdf',
+                                         delete=False) as f:
+            f.write(data)
+            path = f.name
+        try:
+            text = gs.load_license_text(path)
+        finally:
+            os.unlink(path)
+        digest = hashlib.sha256(data).hexdigest()
+        self.assertEqual(text, f"License agreement file. SHA-256: {digest}.")
+        self.assertNotIn(os.path.basename(path), text)
+        self.assertNotIn('not-a-real-pdf', text)
+
+    def test_binary_agreement_exits(self):
+        # A .docx is a zip file. Decoding it raises UnicodeDecodeError.
+        data = b'PK\x03\x04' + b'\xff' * 16
+        with tempfile.NamedTemporaryFile(suffix='.docx',
+                                         delete=False) as f:
+            f.write(data)
+            path = f.name
+        try:
+            with self.assertRaises(SystemExit) as caught:
+                gs.load_license_text(path)
+        finally:
+            os.unlink(path)
+        message = str(caught.exception)
+        self.assertIn('plain-text licence file', message)
+        self.assertIn('PDF', message)
 
 
 class TestDetectLicense(unittest.TestCase):
@@ -1727,6 +1836,8 @@ class TestCliMutualExclusion(unittest.TestCase):
         # The error must tell the operator how to fix it; the literal
         # '--license-text' substring is the actionable hint.
         self.assertIn('--license-text', result.stderr)
+        self.assertIn('plain-text licence file', result.stderr)
+        self.assertIn('path/to/your-license-agreement.pdf', result.stderr)
 
     def test_licenseref_with_license_text_is_accepted(self):
         # Positive companion to test_licenseref_without_license_text_is_rejected:
@@ -1760,6 +1871,43 @@ class TestCliMutualExclusion(unittest.TestCase):
         finally:
             os.unlink(license_text_path)
             os.unlink(lib_path)
+
+    def test_pdf_license_records_sha256_only(self):
+        # A PDF is not copied. The line is the SHA-256 of the file bytes.
+        # The directory and the file name stay out of the SBOM: a path
+        # can carry a customer name, a person, or a home directory.
+        pdf = b'%PDF-1.4\n/Customer Acme Corp\n%%EOF\n'
+        with tempfile.TemporaryDirectory() as directory:
+            folder = pathlib.Path(directory) / 'Acme Corp' / 'wei.loon'
+            folder.mkdir(parents=True)
+            agreement = folder / 'Acme-Corp-license.pdf'
+            agreement.write_bytes(pdf)
+            lib = pathlib.Path(directory) / 'libwolfssl.so'
+            lib.write_bytes(b'\x7fELF stub')
+            spdx_path = pathlib.Path(directory) / 'out.spdx.json'
+            cdx_path = pathlib.Path(directory) / 'out.cdx.json'
+            result = self._run(
+                '--name', 'wolfssl',
+                '--version', '0.0.0-test',
+                '--license-file', '/dev/null',
+                '--cdx-out', str(cdx_path),
+                '--spdx-out', str(spdx_path),
+                '--options-h', '/dev/null',
+                '--lib', str(lib),
+                '--license-override', 'LicenseRef-wolfSSL-Commercial',
+                '--license-text', str(agreement))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            digest = hashlib.sha256(pdf).hexdigest()
+            line = f"License agreement file. SHA-256: {digest}."
+            spdx = json.loads(spdx_path.read_text())
+            cdx = json.loads(cdx_path.read_text())
+            rendered = spdx_path.read_text() + cdx_path.read_text()
+        self.assertEqual(
+            spdx['hasExtractedLicensingInfos'][0]['extractedText'], line)
+        content = cdx['metadata']['component']['licenses'][0]['license']['text']['content']
+        self.assertEqual(content, line)
+        for secret in ('Acme', 'wei.loon', 'Customer', agreement.name):
+            self.assertNotIn(secret, rendered)
 
     def test_empty_lib_is_rejected(self):
         # The --lib argument is the wolfSSL component checksum source.
@@ -3451,10 +3599,10 @@ class TestWolfbootCoatContract(unittest.TestCase):
         self.assertEqual([c['name'] for c in doc['components']], ['wolfcrypt'])
         self.assertNotIn('cpe', doc['components'][0])
 
-    def test_tool_version_is_1_10(self):
+    def test_tool_version_is_1_11(self):
         doc = gs.generate_cdx(**self.BASE_KW)
         tools = doc['metadata']['tools']['components']
-        self.assertEqual(tools[0]['version'], '1.10')
+        self.assertEqual(tools[0]['version'], '1.11')
 
 
 if __name__ == '__main__':

@@ -74,8 +74,12 @@
 #                         project grants "or any later version", so inference
 #                         cannot distinguish GPL-3.0-only from
 #                         GPL-3.0-or-later and defaults to -only.
-#   SBOM_LICENSE_TEXT     Plain-text licence embedded for a LicenseRef-* used
-#                         in SBOM_LICENSE_OVERRIDE (required by SPDX 2.3).
+#   SBOM_LICENSE_TEXT     A plain-text licence file or a PDF agreement from
+#                         wolfSSL, for a LicenseRef-* used in
+#                         SBOM_LICENSE_OVERRIDE. A plain-text file is copied
+#                         into the SBOM. A PDF records the SHA-256 of the
+#                         file.
+#                         Example: path/to/your-license-agreement.pdf
 #   SBOM_GEN              Path to gen-sbom. Default: driver auto-discovery.
 #   GEN_SBOM              Legacy alias for SBOM_GEN.
 #   SBOM_NO_ARTIFACT_HASH = 1   As-built FIPS/kernel with no hashable
