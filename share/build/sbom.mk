@@ -149,8 +149,9 @@ ifeq ($(SBOM_TAB),)
 $(error sbom.mk needs a POSIX shell with printf to build its recipes)
 endif
 
-# Staging file $(2) for SBOM target $(1); a "/" in the target name becomes "_".
-wolfssl_compliance_tooling_stage = $(CURDIR)/.$(subst /,_,$(1))-wolfssl-compliance-tooling-$(2).txt
+# Staging file $(2) for SBOM target $(1).
+# "_" becomes "__" and "/" becomes "_." so each target keeps its own file.
+wolfssl_compliance_tooling_stage = $(CURDIR)/.$(subst /,_.,$(subst _,__,$(1)))-wolfssl-compliance-tooling-$(2).txt
 
 # Non-empty when the rule with variable prefix $(1) captures CFLAGS.
 wolfssl_compliance_tooling_cflags_mode = $(or $(strip $($(1)CFLAGS)),$(if $(or $($(1)OPTIONS_H),$($(1)USER_SETTINGS),$(filter 1,$($(1)SOURCE_ONLY))),,1))

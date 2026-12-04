@@ -80,7 +80,6 @@ _KEEP = (lambda c: c == "/", lambda c: c in "/\\",
          lambda c: c.isprintable() and not c.isspace())
 _COMMENT = re.compile(r'/\*+|\*+/')
 _COMMENT_START = re.compile(r'^(?:/\*+|\*+)+')
-_COMMENT_BODY = re.compile(r'/\*.*?\*/')
 # A home directory anywhere in a value, as the CI host-path grep matches it.
 _USER_DIR = re.compile(r'/home/|/Users/|/root/|(?i::[\\/]+users[\\/])')
 # An X.509 name such as "/CN=" or "/C=US/O=wolfSSL" is not a path.
@@ -126,11 +125,78 @@ def _unescape(esc, keep):
     return char if keep(char) else " "
 
 
+def _is_stripped_drive(words, i, token):
+    """Return True for a drive path that lost its backslashes.
+
+    C:Usersx is such a path. In `c ? a:other` the colon belongs to the
+    conditional expression, so a preceding "?" keeps the word.
+    """
+    if not _STRIPPED_DRIVE.match(token):
+        return False
+    return not (i and words[i - 1].endswith("?"))
+
+
+def _blank_markers(text):
+    """Replace leftover comment markers with a space. One left-to-right pass."""
+    parts = []
+    i = 0
+    n = len(text)
+    while i < n:
+        slash = text.find("/", i)
+        star = text.find("*", i)
+        if slash < 0 and star < 0:
+            parts.append(text[i:])
+            break
+        cand = slash if star < 0 or (slash >= 0 and slash < star) else star
+        parts.append(text[i:cand])
+        if text.startswith("/*", cand):
+            j = cand + 2
+            while j < n and text[j] == "*":
+                j += 1
+            parts.append(" ")
+            i = j
+            continue
+        if text[cand] == "*":
+            j = cand + 1
+            while j < n and text[j] == "*":
+                j += 1
+            if j < n and text[j] == "/":
+                parts.append(" ")
+                i = j + 1
+                continue
+        parts.append(text[cand])
+        i = cand + 1
+    return "".join(parts)
+
+
+def _drop_comments(text):
+    """Blank finished block comments in one left-to-right pass.
+
+    An unclosed marker stays in the tail. The search continues after
+    each finished comment.
+    """
+    parts = []
+    i = 0
+    while True:
+        start = text.find("/*", i)
+        if start < 0:
+            parts.append(text[i:])
+            break
+        parts.append(text[i:start])
+        end = text.find("*/", start + 2)
+        if end < 0:
+            parts.append(text[start:])
+            break
+        parts.append(" ")
+        i = end + 2
+    return _blank_markers("".join(parts))
+
+
 def _path_word(words, i, divide):
     w = _COMMENT_START.sub("", words[i])
     for w in (w, w.lstrip("\"'\\")):
         drive = re.split(r"/\*|//", w)[0]
-        if ((is_absolute_path_token(w) or _STRIPPED_DRIVE.match(drive))
+        if ((is_absolute_path_token(w) or _is_stripped_drive(words, i, drive))
                 and not _NAME_PART.fullmatch(w)
                 and not (divide and _is_divisor(words, i))):
             return True
@@ -138,7 +204,7 @@ def _path_word(words, i, divide):
 
 
 def _holds_path(text, divide=True):
-    uncommented = _COMMENT.sub(" ", _COMMENT_BODY.sub(" ", text))
+    uncommented = _drop_comments(text)
     for words in (text.split(), uncommented.split()):
         # A divisor never shares a value with another slash-bearing word.
         ok = divide and not any("/" in t or "\\" in t for t in words
