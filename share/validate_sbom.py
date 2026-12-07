@@ -13,7 +13,8 @@ on a broken generator. It is not a full schema validator.
     * at least one component or component property recorded
     * optional --min-properties N on metadata.component.properties
     * optional --require-dep-version NAME: a components[] entry with that
-      name must exist and carry a non-empty version. Nested sub-components
+      name must exist and carry a real version. NOASSERTION does not
+      count. Nested sub-components
       count, since wolfcrypt ships inside wolfssl. wolfcrypt is provenance
       only (PURL, no CPE); matching rides on the parent wolfssl CPE. Every
       other required dep must also carry a CPE.
@@ -22,7 +23,7 @@ on a broken generator. It is not a full schema validator.
     * spdxVersion starts with "SPDX-2"
     * has a name and at least one package
     * optional --require-dep-version NAME: a packages[] entry whose name
-      contains NAME must carry a non-empty versionInfo
+      contains NAME must carry a versionInfo other than NOASSERTION
 
 The file kind is detected by content, so argument order does not matter.
 
@@ -40,6 +41,16 @@ import sys
 # wolfssl, not wolfcrypt; requiring a wolfcrypt CPE would fail a correct
 # SBOM and would later double-match. The unique id is the PURL.
 _CPE_OPTIONAL_DEPS = frozenset({"wolfcrypt"})
+
+
+def _real_version(value):
+    """Return true when value is a resolved version.
+
+    SPDX writes the literal NOASSERTION when the version is unknown.
+    That string is not empty, and it is not a version a scanner can use.
+    """
+    text = (value or "").strip()
+    return bool(text) and text != "NOASSERTION"
 
 
 def fail(path, msg):
@@ -86,7 +97,7 @@ def validate_cyclonedx(path, d, name_prefix, min_properties, require_deps):
         matches = [c for c in all_comps if c.get("name") == dep_name]
         if not matches:
             fail(path, f"required dependency component {dep_name!r} missing")
-        if not matches[0].get("version"):
+        if not _real_version(matches[0].get("version")):
             fail(path, f"dependency component {dep_name!r} has no version "
                        f"(pass --dep-version or set WOLFSSL_DIR)")
         if dep_name in _CPE_OPTIONAL_DEPS:
@@ -117,7 +128,7 @@ def validate_spdx(path, d, require_deps):
         if not matches:
             fail(path, f"required dependency package matching {dep_name!r} "
                        f"missing")
-        if not matches[0].get("versionInfo"):
+        if not _real_version(matches[0].get("versionInfo")):
             fail(path, f"dependency package {matches[0].get('name')!r} has "
                        f"no versionInfo")
     print(f"OK   [{path}]: {ver}, {len(pkgs)} package(s)")
@@ -135,7 +146,7 @@ def main(argv):
     ap.add_argument("--require-dep-version", action="append", default=[],
                     metavar="NAME",
                     help="Require a dependency component/package NAME with "
-                         "a non-empty version (repeatable).")
+                         "a version other than NOASSERTION (repeatable).")
     ap.add_argument("files", nargs="+")
     args = ap.parse_args(argv[1:])
 

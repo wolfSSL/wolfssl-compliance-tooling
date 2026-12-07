@@ -453,6 +453,36 @@ def unit_tests():
                              stderr=subprocess.DEVNULL)
         check(rc != 0, "validator still requires a CPE on wolfssl")
 
+        spdx_na = os.path.join(d, "na.spdx.json")
+        with open(spdx_na, "w") as f:
+            json.dump({
+                "spdxVersion": "SPDX-2.3",
+                "name": "wolfhsm",
+                "packages": [
+                    {"name": "wolfhsm", "versionInfo": "1.5.0"},
+                    {"name": "wolfssl", "versionInfo": "NOASSERTION"},
+                ],
+            }, f)
+        rc = subprocess.call([sys.executable, VALIDATE,
+                              "--require-dep-version", "wolfssl", spdx_na],
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        check(rc != 0, "validator rejects SPDX NOASSERTION versionInfo")
+        spdx_ok = os.path.join(d, "ok.spdx.json")
+        with open(spdx_ok, "w") as f:
+            json.dump({
+                "spdxVersion": "SPDX-2.3",
+                "name": "wolfhsm",
+                "packages": [
+                    {"name": "wolfhsm", "versionInfo": "1.5.0"},
+                    {"name": "wolfssl", "versionInfo": "5.9.4"},
+                ],
+            }, f)
+        rc = subprocess.call([sys.executable, VALIDATE,
+                              "--require-dep-version", "wolfssl", spdx_ok],
+                             stdout=subprocess.DEVNULL)
+        check(rc == 0, "validator accepts a real SPDX dependency version")
+
     print("[unit] user-settings contract")
     driver_py = os.path.join(SHARE, "sbom-driver.py")
     with tempfile.TemporaryDirectory() as d:
