@@ -79,7 +79,7 @@ _ESCAPES = tuple(re.compile(r'\\(?:[0-7]{1,3}|x' + h
 _KEEP = (lambda c: c == "/", lambda c: c in "/\\",
          lambda c: c.isprintable() and not c.isspace())
 _COMMENT = re.compile(r'/\*+|\*+/')
-_COMMENT_START = re.compile(r'^(?:/\*+|\*+)+')
+_COMMENT_START = re.compile(r'^(?:/\*+|\*+/)+')
 _COMMENT_MARK = re.compile(r'/\*+|\*+/?')
 # A home directory anywhere in a value, as the CI host-path grep matches it.
 _USER_DIR = re.compile(r'/home/|/Users/|/root/|(?i::[\\/]+users[\\/])')

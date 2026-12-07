@@ -108,7 +108,7 @@ def unit_tests():
              '/*c*/\\srvsharejohn', '\x01\\srvsharejohn', 'use /tmp',
              'installed at /opt', 'prefix /home', "'installed at /opt'",
              'C:tmp', 'C:opt', 'done? C:Usersjohnsdk', 'c ? C:Usersjohn',
-             'X /0xcafe', 'X /8lll', 'X /8lib', 'X /0xdir']
+             'X /0xcafe', 'X /8lll', 'X /8lib', 'X /0xdir', '*//opt/sdk']
     check(all(drv.scrub_value(v) == "<redacted-path>" for v in leaky),
           "scrub redacts a value holding a host path as a whole")
 
@@ -127,7 +127,10 @@ def unit_tests():
             '#define DN "/C=US/O=wolfSSL/CN=www.wolfssl.com"\n'
             '#define C (SIZE /8) /* bits */\n'
             '#define A$B 1\n'
-            '#define API "api/users/list"\n')
+            '#define API "api/users/list"\n'
+            '#define PATTERN "*/src/*.c"\n'
+            '#define GLOB "**/assets/*.pem"\n'
+            '#define SRCS */src/*.c\n')
     check(drv.scrub_defines(kept) == kept,
           "scrub keeps values that hold no path")
     check(drv.scrub_defines('#define F(a, b) a /home/x\r#define G 1\r') ==
