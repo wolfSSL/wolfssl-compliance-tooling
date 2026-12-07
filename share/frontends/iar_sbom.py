@@ -175,8 +175,6 @@ def main():
         for m in missing:
             sys.stderr.write(f"  - {m}\n")
 
-    cflags = ' '.join(f'-D{d}' for d in defines)
-
     if args.print_only:
         print(f"# IAR configuration: {cfg_name}")
         print(f"# {len(srcs)} sources, {len(defines)} defines")
@@ -188,15 +186,24 @@ def main():
             print(f"  {s}")
         return
 
-    srcs_out, tmp = args.srcs_out, None
+    bad = [d for d in defines if '\n' in d or '\r' in d]
+    if bad:
+        sys.exit(f"ERROR: define {bad[0]!r} holds a line break")
+
+    srcs_out, tmps = args.srcs_out, []
     if not srcs_out:
         fd, srcs_out = tempfile.mkstemp(prefix='wolfssl-compliance-tooling-iar-srcs-', suffix='.txt')
         os.close(fd)
-        tmp = srcs_out
+        tmps.append(srcs_out)
     with open(srcs_out, 'w') as f:
         f.write('\n'.join(srcs) + '\n')
 
-    cmd = [args.driver, '--srcs-file', srcs_out, f'--cflags={cflags}',
+    fd, cflags_out = tempfile.mkstemp(
+        prefix='wolfssl-compliance-tooling-iar-cflags-', suffix='.txt')
+    tmps.append(cflags_out)
+    with os.fdopen(fd, 'w', encoding='utf-8') as f:
+        f.write(''.join(f'-D{d}\n' for d in defines))
+    cmd = [args.driver, '--srcs-file', srcs_out, '--cflags-file', cflags_out,
            '--name', args.name]
     for flag, val in (('--version', args.version),
                       ('--version-file', args.version_file),
@@ -219,8 +226,9 @@ def main():
     try:
         rc = subprocess.call(cmd)
     finally:
-        if tmp and os.path.exists(tmp):
-            os.remove(tmp)
+        for tmp in tmps:
+            if os.path.exists(tmp):
+                os.remove(tmp)
     sys.exit(rc)
 
 

@@ -495,6 +495,103 @@ wolfssl_compliance_tooling_add_sbom(
         text = self._build_text(build)
         self.assertIn("--macro-prefix WOLFCERT_ --macro-prefix HAVE_", text)
 
+    def test_defs_reach_the_driver_one_token_per_line(self):
+        build = self._configure(f"""
+cmake_minimum_required(VERSION 3.16)
+project(sbomtest NONE)
+include("{BUILD / "sbom.cmake"}")
+wolfssl_compliance_tooling_add_sbom(
+    NAME demo
+    VERSION 1
+    LIB ${{CMAKE_CURRENT_BINARY_DIR}}/libdemo.a
+    LICENSE ${{CMAKE_CURRENT_SOURCE_DIR}}/LICENSE
+    DEFS A=1 "MSG=hello world" -DB A=1)
+""")
+        self.assertIn("--cflags-file", self._build_text(build))
+        files = list(build.glob("_sbom_cflags-sbom-*.txt"))
+        self.assertEqual(len(files), 1, files)
+        self.assertEqual(files[0].read_text().splitlines(),
+                         ["-DA=1", "-DMSG=hello world", "-DB"])
+
+    def _configure_defs(self, name, defs, extra=""):
+        src = self.dir / name
+        src.mkdir()
+        (src / "LICENSE").write_text("demo\n")
+        (src / "CMakeLists.txt").write_text(f"""
+cmake_minimum_required(VERSION 3.16)
+project(sbomtest NONE)
+include("{BUILD / "sbom.cmake"}")
+wolfssl_compliance_tooling_add_sbom(
+    NAME demo
+    VERSION 1
+    LIB ${{CMAKE_CURRENT_BINARY_DIR}}/libdemo.a
+    LICENSE ${{CMAKE_CURRENT_SOURCE_DIR}}/LICENSE
+    DEFS {defs}{extra})
+""")
+        return run([CMAKE, "-S", str(src), "-B", str(src / "build"),
+                    "-G", "Unix Makefiles"])
+
+    def test_a_defs_element_with_several_flags_warns(self):
+        for n, defs in enumerate(['"-DA=1 -DB=2"', '"-DA=1 -O2"',
+                                  '"MSG=it\'s -DB=2 \'x\'"']):
+            with self.subTest(defs=defs):
+                result = self._configure_defs(f"flags{n}", defs)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("looks like several flags",
+                              " ".join(result.stderr.split()))
+
+    def test_a_defs_element_with_a_line_break_fails_configure(self):
+        result = self._configure_defs("newline", '"A=1\\nB"')
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("DEFS element", result.stderr)
+
+    def test_a_quoted_flag_inside_a_defs_value_configures(self):
+        result = self._configure_defs(
+            "quoted", r'"BUILD_FLAGS=\"-O2 -DNDEBUG\""')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("looks like several flags",
+                         " ".join(result.stderr.split()))
+
+    def test_empty_defs_write_an_empty_token_file(self):
+        result = self._configure_defs(
+            "empty", "", "\n    SETTINGS_H ${CMAKE_CURRENT_SOURCE_DIR}/LICENSE")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        build = self.dir / "empty" / "build"
+        files = list(build.glob("_sbom_cflags-sbom-*.txt"))
+        self.assertEqual(len(files), 1, files)
+        self.assertEqual(files[0].read_text(), "")
+        text = self._build_text(build)
+        self.assertIn("--cflags-file", text)
+        self.assertIn("--settings-h", text)
+
+    def test_config_dependent_defs_on_a_multi_config_generator(self):
+        if not shutil.which("ninja"):
+            self.skipTest("ninja is not installed")
+        src = self.dir / "src"
+        src.mkdir()
+        (src / "LICENSE").write_text("demo\n")
+        (src / "CMakeLists.txt").write_text(f"""
+cmake_minimum_required(VERSION 3.16)
+project(sbomtest NONE)
+include("{BUILD / "sbom.cmake"}")
+wolfssl_compliance_tooling_add_sbom(
+    NAME demo
+    VERSION 1
+    LIB ${{CMAKE_CURRENT_BINARY_DIR}}/libdemo.a
+    LICENSE ${{CMAKE_CURRENT_SOURCE_DIR}}/LICENSE
+    DEFS A=1 "$<$<CONFIG:Debug>:DBG>")
+""")
+        build = self.dir / "build"
+        result = run([CMAKE, "-S", str(src), "-B", str(build),
+                      "-G", "Ninja Multi-Config"])
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertEqual(
+            (build / "_sbom_cflags-sbom-Debug.txt").read_text().splitlines(),
+            ["-DA=1", "-DDBG"])
+        self.assertNotIn(
+            "-DDBG",
+            (build / "_sbom_cflags-sbom-Release.txt").read_text().splitlines())
+
 FAKE_PYSPDXTOOLS = """#!{python}
 import json, sys
 args = dict(zip(sys.argv[1::2], sys.argv[2::2]))

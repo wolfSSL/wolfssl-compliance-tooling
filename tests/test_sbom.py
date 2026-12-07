@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SHARE = os.path.join(REPO, "share")
@@ -69,6 +70,117 @@ def unit_tests():
     check(scrubbed.count("<redacted-path>") == 2,
           "scrub redacts both Windows absolute paths")
 
+    leaky = ['"/home/john smith/sdk"', '"C:\\Users\\John Smith\\sdk"',
+             '/home/john smith/sdk', '"built in /home/john smith" X',
+             '"/home/john smith/sdk" X', '--root /home/john smith/sdk',
+             '"a \\" /home/john smith"', '/usr/bin/foo --opt 1',
+             '"/etc/ssl","x y"', 'C:Usersjohnsdk', '\\buildsrvsharesdk',
+             '"from C:Usersci"', '\\buildsrv\\sdk',
+             'C:/Program Files (x86)/sdk', 'C:\\Users\\j\\OneDrive - Contoso',
+             '/home/john @work/sdk', '"//srv/share/John Smith/sdk"',
+             '/1password/John Smith', "'/home/john/sdk'",
+             '"\\"/home/john/sdk\\" --x"', '"ratio /2 John Smith"',
+             '/~ John/x', '/用户/张 John/sdk', '/2024 Q1/John/sdk',
+             'C:\\Users\\j\\My -- John\\sdk', '/home/j/x -old/John',
+             '"/home/" "John/sdk"', '/home/"John Smith"/sdk',
+             "'\\srvshare John'", 'a\u2028/home/John/sdk',
+             'X\t/home/John/sdk', '"/home/anne"-marie/sdk',
+             '/2024/"John Smith"/sdk', '/2024 (copy)/John/sdk',
+             '/home/john -Smith', '/home/x -- -John', '/!! John/sdk',
+             '/home/John "Jack" Smith/sdk', '"/" "home/john"',
+             "don't /home/john/sdk", "/Users/o'brien/sdk", "'x' /home/a b",
+             '/home/john  smith/sdk', '"a /x/y\\"', '"/2024 - John/sdk"',
+             '"//"home/john', '/"opt/My SDK"', 'C:"Program Files"\\sdk',
+             "'/'home/john", '/2024 = John/x', '/2024 "John Smith"',
+             '"/*/home/john/sdk"', '"\\n/home/john"', '"x" "/home/john"',
+             '{"/home/john/sdk"}', 'PREFIX="/home/john/sdk"',
+             '"a\\\\" "/home/john"', '///home/john/sdk', '"\\x20/home/john"',
+             "'\"' \\srvsharejohn", '"x\'"\'y\' \\srvsharejohn', '/home /john',
+             'PREFIX="/home" "/john"', '"\\x9C:\\\\Users\\\\john"',
+             '"\\057home/john"', '"a\\\\\\n/home/john"', '"/CN=" "/home/john"',
+             '"\\u002fhome/john"', '"\\x43:\\\\Users\\\\john"',
+             '/* c *//home/john', 'C:Usersjohnsdk/*:*/',
+             '\'ab"cd\' \\srvsharejohn "z"', '"\\042/\\x68ome/john"',
+             '"//*/home/john"', '/*c*//home/john', '"\x01/home/john"',
+             '-I/home/john', 'L"/home/john"',
+             '"SDK installed at /opt"', '"at /" "opt"', '"? C:Usersjohn"',
+             '"done?" C:Usersjohnsdk', '/* x ? C:Usersjohn */',
+             '/*c*/\\srvsharejohn', '\x01\\srvsharejohn', 'use /tmp',
+             'installed at /opt', 'prefix /home', "'installed at /opt'",
+             'C:tmp', 'C:opt', 'done? C:Usersjohnsdk', 'c ? C:Usersjohn',
+             'X /0xcafe', 'X /8lll', 'X /8lib', 'X /0xdir', '*//opt/sdk']
+    check(all(drv.scrub_value(v) == "<redacted-path>" for v in leaky),
+          "scrub redacts a value holding a host path as a whole")
+
+    kept = ('#define BANNER "hello world"\n'
+            '#define TIME_FMT "H:M:S"\n'
+            '#define TAB "\\tabcd"\n'
+            '#define OPT 1 /* on */\n'
+            '#define R (SIZE /8)\n'
+            '#define ARR { N /2, N /4 }\n'
+            '#define AVG (SUM /COUNT)\n'
+            '#define WORDS (LEN /sizeof(word32))\n'
+            '#define BYTES (BITS /8u + N /0x10UL)\n'
+            '#define DELIMS "/", "-"\n'
+            "#define ESC '\\033'\n"
+            '#define WOLFSSL_COMMON_NAME "/CN="\n'
+            '#define DN "/C=US/O=wolfSSL/CN=www.wolfssl.com"\n'
+            '#define C (SIZE /8) /* bits */\n'
+            '#define A$B 1\n'
+            '#define API "api/users/list"\n'
+            '#define PATTERN "*/src/*.c"\n'
+            '#define GLOB "**/assets/*.pem"\n'
+            '#define SRCS */src/*.c\n')
+    check(drv.scrub_defines(kept) == kept,
+          "scrub keeps values that hold no path")
+    check(drv.scrub_defines('#define F(a, b) a /home/x\r#define G 1\r') ==
+          '#define F(a, b) <redacted-path>\n#define G 1\n',
+          "scrub keeps a spaced parameter list and reads CR line ends")
+    check(drv.scrub_defines('#define $SDK "/home/john"\n'
+                            '#define F(a, /home/j) x\n') ==
+          '#define $SDK <redacted-path>\n<redacted-path>\n',
+          "scrub reads a macro name and never copies a path in it")
+    check(drv.scrub_defines('#define A(x)/home/john\n') ==
+          '#define A(x) <redacted-path>\n',
+          "scrub reads a body that follows the parameter list directly")
+    start = time.monotonic()
+    drv.scrub_value("/* don't */ \"" + "\\x1b" * 40 + '"')
+    check(time.monotonic() - start < 1,
+          "scrub does not backtrack on an unclosed char constant")
+    def best(v):
+        times = []
+        for _ in range(3):
+            start = time.monotonic()
+            drv.scrub_value(v)
+            times.append(time.monotonic() - start)
+        return min(times)
+
+    for name, make, n in (
+            ("a long initializer",
+             lambda n: "{ " + ", ".join("N%d" % i for i in range(n)) + " }",
+             1000),
+            ("a long string list",
+             lambda n: "{ " + ", ".join('"s%d"' % i for i in range(n)) + " }",
+             500),
+            ("an unclosed comment", lambda n: "/* " * n, 2000),
+            ("a star run", lambda n: "*" * n, 4000),
+            ("escaped apostrophes", lambda n: "x '" + "a\\'" * n, 2000),
+            ("closing parens", lambda n: "x /sizeof(" + ")" * n + "x", 4000),
+            ("a digit run", lambda n: "x /" + "1" * n + "x", 4000)):
+        small, large = best(make(n)), best(make(4 * n))
+        check(large < max(small, 0.005) * 10,
+              "scrub reads %s in linear time (%.3fs, then %.3fs)"
+              % (name, small, large))
+    check(all(drv.scrub_value(v) == v for v in
+              ('"\\x110000"', 'L"\\xDEADBEEF"', '"\\x00" "abcdef"')),
+          "scrub decodes an escape too large for a character")
+    check(drv.scrub_defines('#define X a\u2028/home/John\r\n#define Y 1\n') ==
+          '#define X <redacted-path>\n#define Y 1\n',
+          "scrub splits defines on newlines only")
+    check(drv.scrub_defines('/* a */\r#define S "/home/j"\n/home/k\n') ==
+          '/* a */\n#define S <redacted-path>\n<redacted-path>\n',
+          "scrub splits on a bare CR and scrubs lines that are not defines")
+
     with tempfile.TemporaryDirectory() as d:
         vh = os.path.join(d, "version.h")
         with open(vh, "w") as f:
@@ -96,7 +208,7 @@ def unit_tests():
         with open(settings, "w") as f:
             f.write("#include <derived.h>\n")
 
-        out = drv.capture_macros("cc", f"-DSIGN_ECC256 -I{inc}",
+        out = drv.capture_macros("cc", ["-DSIGN_ECC256", f"-I{inc}"],
                                  settings_h=settings)
         check("#define HAVE_ECC 1" in out,
               "capture records macros the settings header derives")
@@ -105,20 +217,27 @@ def unit_tests():
         check("#define SIGN_ECC256 1" in out,
               "capture still records the -D tokens themselves")
 
-        out = drv.capture_macros("cc", f"-I{inc}", settings_h=settings)
+        out = drv.capture_macros("cc", [f"-I{inc}"], settings_h=settings)
         check("HAVE_ECC" not in out,
               "derived macro is absent when its -D gate is absent")
 
-        out = drv.capture_macros("cc", "-DSIGN_ECC256")
+        out = drv.capture_macros("cc", ["-DSIGN_ECC256"])
         check("HAVE_ECC" not in out and "#define SIGN_ECC256 1" in out,
               "no settings header means -D tokens only (back-compatible)")
+        out = drv.capture_macros("cc", ["-DSIGN_ECC256", "-D"])
+        check("#define SIGN_ECC256 1" in out, "a trailing bare -D is skipped")
+        out = drv.capture_macros("cc", ["-D", "-DSIGN_ECC256"])
+        check("#define SIGN_ECC256 1" in out,
+              "a bare -D before another flag is skipped")
+        out = drv.capture_macros("cc", ["-D", "SIGN_ECC256"])
+        check("#define SIGN_ECC256 1" in out, "separated '-D NAME' is kept")
 
         # -I may also arrive out of band, and the separated '-I dir' spelling
         # must work as well as '-Idir'.
-        out = drv.capture_macros("cc", "-DSIGN_ECC256", settings_h=settings,
+        out = drv.capture_macros("cc", ["-DSIGN_ECC256"], settings_h=settings,
                                  include_dirs=[inc])
         check("#define HAVE_ECC 1" in out, "--include-dir feeds the capture")
-        out = drv.capture_macros("cc", f"-DSIGN_ECC256 -I {inc}",
+        out = drv.capture_macros("cc", ["-DSIGN_ECC256", "-I", inc],
                                  settings_h=settings)
         check("#define HAVE_ECC 1" in out, "separated '-I dir' is forwarded")
 
@@ -128,15 +247,13 @@ def unit_tests():
         with open(settings, "w") as f:
             f.write("#include <no-such-header.h>\n")
         try:
-            drv.capture_macros("cc", "", settings_h=settings)
+            drv.capture_macros("cc", [], settings_h=settings)
             check(False, "capture aborts when the settings header fails")
         except SystemExit:
             check(True, "capture aborts when the settings header fails")
 
     # CFLAGS arrive already shell-processed, so the split must not re-lex them.
-    # shlex would eat the backslashes out of a Windows SDK path, which both
-    # corrupts the recorded value and defeats the absolute-path scrub that
-    # keeps host paths out of the SBOM.
+    # shlex would eat the backslashes out of a Windows SDK path.
     win = r'-DPICO_SDK_PATH=C:\Users\ci\sdk -DHAVE_AES'
     check(drv.split_cflags(win) == [r'-DPICO_SDK_PATH=C:\Users\ci\sdk',
                                     '-DHAVE_AES'],
@@ -206,6 +323,53 @@ def unit_tests():
               "empty --cflags= keeps --settings-h")
         check("no -D flags" not in r.stderr,
               "empty --cflags= with --settings-h does not warn")
+
+        print("[unit] --cflags-file")
+        toks = os.path.join(d, "cflags.txt")
+        with open(toks, "w", encoding="utf-8") as f:
+            f.write("-DMSG=hello world\n\n  -DPAD=1 \n"
+                    "-DWIN=C:\\Users\\ci\\sdk\n")
+        if os.path.isfile(captured):
+            os.remove(captured)
+        r = subprocess.run(base + ["--cflags-file", toks],
+                           cwd=d, capture_output=True, text=True, env=env)
+        text = ""
+        if os.path.isfile(captured):
+            with open(captured, encoding="utf-8") as f:
+                text = f.read()
+        check(r.returncode == 0 and "#define MSG hello world" in text,
+              "--cflags-file keeps a spaced -D value\n" + r.stderr)
+        check("#define PAD 1" in text,
+              "--cflags-file strips whitespace around a token")
+        check(drv.load_cflags(toks)[-1] == "-DWIN=C:\\Users\\ci\\sdk",
+              "--cflags-file keeps backslashes")
+        check("WIN" in text and "Users" not in text,
+              "scrub redacts a Windows path from --cflags-file")
+        with open(toks, "w", encoding="utf-8") as f:
+            f.write("-DFF=a\fb\u2028c\n")
+        check(drv.load_cflags(toks) == ["-DFF=a\fb\u2028c"],
+              "--cflags-file splits lines on newlines only")
+        with open(toks, "w", encoding="utf-8") as f:
+            f.write("")
+        r = subprocess.run(base + ["--cflags-file", toks],
+                           cwd=d, capture_output=True, text=True, env=env)
+        check(r.returncode == 0 and "no -D flags" in r.stderr,
+              "empty --cflags-file generates and warns\n" + r.stderr)
+        with open(toks, "w", encoding="utf-8") as f:
+            f.write("-D\n-O2\n")
+        r = subprocess.run(base + ["--cflags-file", toks],
+                           cwd=d, capture_output=True, text=True, env=env)
+        check(r.returncode == 0 and "no -D flags" in r.stderr,
+              "a bare -D with no define still warns\n" + r.stderr)
+        r = subprocess.run(base + ["--cflags-file", toks, "--cflags=-DX"],
+                           cwd=d, capture_output=True, text=True, env=env)
+        check(r.returncode != 0 and "not allowed with" in r.stderr,
+              "--cflags-file and --cflags are exclusive")
+        r = subprocess.run(
+            base + ["--cflags-file", os.path.join(d, "missing.txt")],
+            cwd=d, capture_output=True, text=True, env=env)
+        check(r.returncode != 0 and "does not exist" in r.stderr,
+              "a missing --cflags-file fails")
 
     # Validator: a good CycloneDX passes with the right prefix; a wrong prefix
     # fails.

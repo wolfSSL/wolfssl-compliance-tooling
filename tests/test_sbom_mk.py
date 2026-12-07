@@ -13,7 +13,12 @@ SBOM_MK = ROOT / "share" / "build" / "sbom.mk"
 MAKE = shutil.which("make")
 
 STUB_DRIVER = """#!/bin/sh
-for a in "$@"; do printf '%s\\n' "$a"; done > "$STUB_OUT"
+prev=
+for a in "$@"; do
+    printf '%s\\n' "$a"
+    if [ "$prev" = --cflags-file ]; then cp "$a" "$STUB_OUT.cflags"; fi
+    prev=$a
+done > "$STUB_OUT"
 """
 
 
@@ -52,6 +57,9 @@ class RecipeTests(unittest.TestCase):
     def _args(self):
         return self.out.read_text().splitlines()
 
+    def _cflags(self):
+        return Path(f"{self.out}.cflags").read_text().splitlines()
+
     def test_default_target_forwards_the_driver_arguments(self):
         result = self._make(
             "SBOM_NAME := demo\n"
@@ -65,7 +73,8 @@ class RecipeTests(unittest.TestCase):
         self.assertIn("--srcs-file", args)
         # The shell does the arithmetic. Make must not read $(( as a
         # variable reference.
-        self.assertIn("--cflags=-DFOO=1 -DSIZE=3", args)
+        self.assertIn("--cflags-file", args)
+        self.assertEqual(self._cflags(), ["-DFOO=1", "-DSIZE=3"])
         self.assertEqual(args[args.index("--version") + 1], "1.2.3")
         joined = " ".join(args)
         self.assertIn("--dep-version one=1 --dep-version two=2", joined)
@@ -135,8 +144,58 @@ class RecipeTests(unittest.TestCase):
             "SBOM_SETTINGS_H := cfg.h\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         args = self._args()
-        self.assertIn("--cflags=", args)
+        self.assertIn("--cflags-file", args)
+        self.assertEqual([t for t in self._cflags() if t], [])
         self.assertEqual(args[args.index("--settings-h") + 1], "cfg.h")
+
+    def test_cflags_tokens_split_like_the_compile_recipe(self):
+        result = self._make(
+            "SBOM_NAME := demo\nSBOM_LIB := libdemo.a\n"
+            "SBOM_CFLAGS := -DA=1 -DMSG=\"hello world\" -D\"__WOLFBOOT\" "
+            "-DP=C:\\Users\\ci\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._cflags(),
+                         ["-DA=1", "-DMSG=hello world", "-D__WOLFBOOT",
+                          "-DP=C:Usersci"])
+        self.assertFalse(
+            (self.dir / ".sbom-wolfssl-compliance-tooling-cflags.txt").exists())
+
+    def test_target_name_with_a_slash_stages_in_the_current_directory(self):
+        result = self._make(
+            "SBOM_NAME := demo\nSBOM_LIB := libdemo.a\n"
+            "SBOM_TARGET := out/sbom\nSBOM_CFLAGS := -DA=1\n", "out/sbom")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._cflags(), ["-DA=1"])
+
+    def test_slash_and_underscore_targets_keep_different_stage_files(self):
+        rules = (
+            "A_NAME := demo\nA_LIB := libdemo.a\nA_CFLAGS := -DA=1\n"
+            "B_NAME := demo\nB_LIB := libdemo.a\nB_CFLAGS := -DB=2\n"
+            "$(eval $(call wolfssl_compliance_tooling_sbom_rule,out/sbom,A_))\n"
+            "$(eval $(call wolfssl_compliance_tooling_sbom_rule,out_sbom,B_))\n"
+        )
+        result = self._make("SBOM_NAME := unused\n", "out/sbom", after=rules)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self._args()
+        path_a = args[args.index("--cflags-file") + 1]
+        self.assertEqual(self._cflags(), ["-DA=1"])
+        result = self._make("SBOM_NAME := unused\n", "out_sbom", after=rules)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self._args()
+        path_b = args[args.index("--cflags-file") + 1]
+        self.assertEqual(self._cflags(), ["-DB=2"])
+        self.assertIn(".out_.sbom-wolfssl-compliance-tooling-cflags.txt", path_a)
+        self.assertIn(".out__sbom-wolfssl-compliance-tooling-cflags.txt", path_b)
+        self.assertNotEqual(path_a, path_b)
+
+    def test_conflicting_config_modes_are_left_to_the_driver(self):
+        result = self._make(
+            "SBOM_NAME := demo\nSBOM_LIB := libdemo.a\n"
+            "SBOM_CFLAGS := -DA=1\nSBOM_OPTIONS_H := opt.h\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self._args()
+        self.assertIn("--cflags-file", args)
+        self.assertIn("--options-h", args)
 
     def test_options_header_does_not_add_empty_cflags(self):
         result = self._make(
