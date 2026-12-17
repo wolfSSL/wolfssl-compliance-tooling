@@ -85,6 +85,7 @@ IDENTITY_RELEVANT = frozenset({
     "--dep-libwebsockets",
     "--crypto-only",
     "--dep-version",
+    "--trust-pkg-config",
     "--macro-prefix",
 })
 
@@ -127,6 +128,11 @@ class TestConfigIdentityUnit(unittest.TestCase):
 
     def test_differs_on_lib_hash(self):
         self.assertNotEqual(self._id(), self._id(lib_hash="b" * 64))
+
+    def test_differs_on_dep_version_source(self):
+        self.assertNotEqual(
+            self._id(dep_version_sources={"wolfssl": "explicit"}),
+            self._id(dep_version_sources={"wolfssl": "pkg-config"}))
 
     def test_differs_on_deps_and_versions(self):
         self.assertNotEqual(self._id(), self._id(enabled_deps=[]))
@@ -305,6 +311,10 @@ class _GeneratorFixture(unittest.TestCase):
         w("inc-b/user_settings.h", "#define HAVE_AES 1\n#define HAVE_ECC 1\n")
         cls.inc_a = os.path.join(cls.dir, "inc-a")
         cls.inc_b = os.path.join(cls.dir, "inc-b")
+        # A fixed pkg-config, so --trust-pkg-config has a version to record.
+        stub = w("bin/pkg-config", "#!/bin/sh\necho 5.9.0\n")
+        os.chmod(stub, 0o755)
+        cls.bin_dir = os.path.dirname(stub)
 
     @classmethod
     def _base_opts(cls):
@@ -353,7 +363,9 @@ class _GeneratorFixture(unittest.TestCase):
         merged.update(overrides or {})
         cdx_path = os.path.join(self.dir, f"{tag}.cdx.json")
         spdx_path = os.path.join(self.dir, f"{tag}.spdx.json")
-        env = dict(os.environ, SOURCE_DATE_EPOCH=SOURCE_DATE_EPOCH)
+        env = dict(os.environ, SOURCE_DATE_EPOCH=SOURCE_DATE_EPOCH,
+                   PATH=self.bin_dir + os.pathsep + os.environ["PATH"])
+        env.pop("PKG_CONFIG", None)
         proc = subprocess.run(
             [sys.executable, GEN_SBOM] + self._argv(merged)
             + ["--cdx-out", cdx_path, "--spdx-out", spdx_path],
@@ -422,6 +434,15 @@ def _identity_rows(f):
         ("--dep-version",
          {"--dep-wolfssl": "yes"},
          {"--dep-wolfssl": "yes", "--dep-version": "wolfssl=9.9.9"},
+         base),
+        ("--trust-pkg-config",
+         {"--dep-wolfssl": "yes"},
+         {"--dep-wolfssl": "yes", "--trust-pkg-config": "wolfssl"},
+         base),
+        # Same version, only its dep-version-source differs.
+        ("--trust-pkg-config",
+         {"--dep-wolfssl": "yes", "--dep-version": "wolfssl=5.9.0"},
+         {"--dep-wolfssl": "yes", "--trust-pkg-config": "wolfssl"},
          base),
         ("--macro-prefix", {}, {"--macro-prefix": ["HAVE_"]}, base),
     ]

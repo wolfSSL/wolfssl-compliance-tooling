@@ -53,10 +53,11 @@
 #                     deterministic urn:uuid from the generator.
 #   CRYPTO_ONLY auto|yes|no  Whether only the wolfCrypt subset of wolfSSL is
 #                     compiled in (default auto: read from the capture).
-#   DEP_VERSION <KEY=VER>...  Explicit dependency versions. A cross build has
-#                     no pkg-config for the dependency, so without this the
+#   DEP_VERSION <KEY=VER>...  Explicit dependency versions. Without one the
 #                     dependency component carries no version, and therefore
-#                     no PURL and no CPE for a scanner to match.
+#                     no PURL and no CPE for a scanner to match. For a
+#                     dependency found by pkg_check_modules(), pass the
+#                     <prefix>_VERSION it set.
 #   LICENSE_OVERRIDE <expr>  SPDX expression recorded instead of the one
 #                     inferred from LICENSE.
 #   LICENSE_TEXT <path>  A plain-text licence file or a PDF agreement
