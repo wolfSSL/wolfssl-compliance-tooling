@@ -53,10 +53,15 @@
 #                     deterministic urn:uuid from the generator.
 #   CRYPTO_ONLY auto|yes|no  Whether only the wolfCrypt subset of wolfSSL is
 #                     compiled in (default auto: read from the capture).
-#   DEP_VERSION <KEY=VER>...  Explicit dependency versions. A cross build has
-#                     no pkg-config for the dependency, so without this the
-#                     dependency component carries no version, and therefore
-#                     no PURL and no CPE for a scanner to match.
+#   DEP_VERSION <KEY=VER>...  Explicit dependency versions. Without one, or
+#                     TRUST_PKG_CONFIG for the key, the dependency component
+#                     carries no version, and therefore no PURL and no CPE
+#                     for a scanner to match.
+#   TRUST_PKG_CONFIG <KEY>...  Dependencies whose pkg-config version is
+#                     recorded, when pkg-config located the library the build
+#                     linked; other pkg-config versions are withheld. gen-sbom
+#                     runs PKG_CONFIG_EXECUTABLE with the configure-time
+#                     PKG_CONFIG_PATH; it does not search CMAKE_PREFIX_PATH.
 #   LICENSE_OVERRIDE <expr>  SPDX expression recorded instead of the one
 #                     inferred from LICENSE.
 #   LICENSE_TEXT <path>  A plain-text licence file or a PDF agreement
@@ -174,7 +179,8 @@ function(wolfssl_compliance_tooling_add_sbom)
              LICENSE_OVERRIDE LICENSE_TEXT
              INSTALL_DIR INSTALL_DEPENDS INSTALL_TARGET UNINSTALL_TARGET)
     set(_multi TARGETS DEFS DEP_VERSION INCLUDE_DIRS
-             USER_SETTINGS_INCLUDE USER_SETTINGS_DEFINE MACRO_PREFIX)
+             USER_SETTINGS_INCLUDE USER_SETTINGS_DEFINE MACRO_PREFIX
+             TRUST_PKG_CONFIG)
     cmake_parse_arguments(SB "${_opts}" "${_one}" "${_multi}" ${ARGN})
 
     if(NOT SB_NAME)
@@ -332,7 +338,25 @@ function(wolfssl_compliance_tooling_add_sbom)
     endif()
     get_filename_component(_driver "${_sbom_dir}/../sbom-driver.py" ABSOLUTE)
 
-    set(_cmd ${CMAKE_COMMAND} -E env HOSTCC=${SB_HOSTCC}
+    set(_env)
+    if(SB_TRUST_PKG_CONFIG)
+        if(PKG_CONFIG_EXECUTABLE)
+            set(_pc "${PKG_CONFIG_EXECUTABLE}")
+            foreach(_arg IN LISTS PKG_CONFIG_ARGN)
+                string(APPEND _pc " ${_arg}")
+            endforeach()
+            list(APPEND _env "PKG_CONFIG=${_pc}")
+        endif()
+        foreach(_var PKG_CONFIG_PATH PKG_CONFIG_LIBDIR)
+            if(DEFINED ENV{${_var}})
+                string(REPLACE ";" "$<SEMICOLON>" _val "$ENV{${_var}}")
+                list(APPEND _env "${_var}=${_val}")
+            else()
+                list(INSERT _env 0 --unset=${_var})
+            endif()
+        endforeach()
+    endif()
+    set(_cmd ${CMAKE_COMMAND} -E env ${_env} HOSTCC=${SB_HOSTCC}
              ${Python3_EXECUTABLE}
              ${_driver}
              --name ${SB_NAME}
@@ -461,6 +485,9 @@ function(wolfssl_compliance_tooling_add_sbom)
     endforeach()
     foreach(_dv IN LISTS SB_DEP_VERSION)
         list(APPEND _cmd --dep-version ${_dv})
+    endforeach()
+    foreach(_key IN LISTS SB_TRUST_PKG_CONFIG)
+        list(APPEND _cmd --trust-pkg-config ${_key})
     endforeach()
     if(SB_SBOM_GEN)
         list(APPEND _cmd --gen-sbom ${SB_SBOM_GEN})

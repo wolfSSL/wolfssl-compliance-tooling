@@ -1770,7 +1770,8 @@ class TestResolveDepVersionsSingleShot(unittest.TestCase):
         original = gs.pkgconfig_version
         try:
             gs.pkgconfig_version = lambda pkg: (calls.append(pkg), '1.2.3')[1]
-            overrides = gs._resolve_dep_versions(['libz', 'openssl'], {})
+            overrides = gs._resolve_dep_versions(['libz', 'openssl'], {},
+                                                 {'libz', 'openssl'})
             self.assertEqual(len(calls), 2)
             self.assertEqual(overrides['libz'], '1.2.3')
             self.assertEqual(overrides['openssl'], '1.2.3')
@@ -3745,10 +3746,10 @@ class TestWolfbootCoatContract(unittest.TestCase):
         self.assertEqual([c['name'] for c in doc['components']], ['wolfcrypt'])
         self.assertNotIn('cpe', doc['components'][0])
 
-    def test_tool_version_is_1_12(self):
+    def test_tool_version_is_1_13(self):
         doc = gs.generate_cdx(**self.BASE_KW)
         tools = doc['metadata']['tools']['components']
-        self.assertEqual(tools[0]['version'], '1.12')
+        self.assertEqual(tools[0]['version'], '1.13')
 
 
 if __name__ == '__main__':
@@ -3779,10 +3780,11 @@ class TestWolfcryptVersionInheritance(unittest.TestCase):
         self.assertEqual(overrides['wolfcrypt'], '5.8.0')
 
     def test_wolfssl_own_sbom_falls_back_to_package_version(self):
-        overrides = {'wolfcrypt': None}
+        overrides, sources = {'wolfcrypt': None}, {}
         gs._inherit_wolfcrypt_version(
-            ['wolfcrypt'], overrides, 'wolfssl', '5.9.1')
+            ['wolfcrypt'], overrides, 'wolfssl', '5.9.1', sources)
         self.assertEqual(overrides['wolfcrypt'], '5.9.1')
+        self.assertEqual(sources, {'wolfcrypt': 'inherited'})
 
     def test_noop_when_wolfcrypt_not_enabled(self):
         overrides = {'wolfssl': '5.9.1'}
@@ -3839,3 +3841,110 @@ class TestEnabledDepsValidation(unittest.TestCase):
                               ('wolfcrypt', '--dep-wolfcrypt', 'yes'),
                               ('libz', '--dep-libz', 'yes')]),
             ['wolfssl', 'wolfcrypt', 'libz'])
+
+
+class TestDepVersionSource(unittest.TestCase):
+    """A pkg-config version is recorded only for a key --trust-pkg-config
+    names, and every dependency says how its version was resolved."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.dir = self._tmp.name
+        self.opts_h = self._write('options.h', '#define HAVE_AES 1\n')
+        self.lib = self._write('libx.a', '!<arch>\n')
+        self.lic = self._write('LICENSING', 'Licensed under GPLv3.\n')
+        bin_dir = os.path.join(self.dir, 'bin')
+        os.mkdir(bin_dir)
+        stub = self._write('bin/pkg-config',
+                           '#!/bin/sh\n[ "$2" = wolfssl ] && echo 9.9.9\n')
+        os.chmod(stub, 0o755)
+        self.path = bin_dir + os.pathsep + os.environ['PATH']
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def _write(self, name, body):
+        path = os.path.join(self.dir, name)
+        with open(path, 'w') as f:
+            f.write(body)
+        return path
+
+    def _generate(self, *argv, env=None):
+        import subprocess
+        here = pathlib.Path(__file__).resolve().parent
+        script = here.parent / 'share' / 'gen-sbom'
+        cdx_out = os.path.join(self.dir, 'out.cdx.json')
+        spdx_out = os.path.join(self.dir, 'out.spdx.json')
+        proc = subprocess.run(
+            ['python3', str(script), '--name', 'wolfhsm', '--version', '1.0',
+             '--license-file', self.lic, '--lib', self.lib,
+             '--options-h', self.opts_h, '--dep-wolfssl', 'yes',
+             '--dep-wolfcrypt', 'yes', '--cdx-out', cdx_out,
+             '--spdx-out', spdx_out, *argv],
+            capture_output=True, text=True,
+            env=dict({k: v for k, v in os.environ.items()
+                      if k != 'PKG_CONFIG'}, PATH=self.path, **(env or {})))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        with open(cdx_out) as f:
+            cdx = json.load(f)
+        with open(spdx_out) as f:
+            spdx = json.load(f)
+        wolfssl = cdx['components'][0]
+        cdx_deps = {'wolfssl': wolfssl, 'wolfcrypt': wolfssl['components'][0]}
+        spdx_deps = {p['name']: p for p in spdx['packages'][1:]}
+        return cdx_deps, spdx_deps, proc.stderr
+
+    def _source(self, cdx_comp, spdx_pkg):
+        name = 'wolfssl:sbom:dep-version-source'
+        cdx_src = [p['value'] for p in cdx_comp['properties']
+                   if p['name'] == name]
+        spdx_src = [a['comment'][len(name) + 1:]
+                    for a in spdx_pkg['annotations']
+                    if a['comment'].startswith(name + '=')]
+        self.assertEqual(cdx_src, spdx_src)
+        return cdx_src[0]
+
+    def test_untrusted_pkg_config_version_is_withheld(self):
+        for argv in ((), ('--trust-pkg-config', 'libz')):
+            cdx, spdx, stderr = self._generate(*argv)
+            for key in ('wolfssl', 'wolfcrypt'):
+                with self.subTest(argv=argv, dep=key):
+                    for field in ('version', 'purl', 'cpe'):
+                        self.assertNotIn(field, cdx[key])
+                    self.assertEqual(spdx[key]['versionInfo'], 'NOASSERTION')
+                    self.assertNotIn('externalRefs', spdx[key])
+                    self.assertEqual(self._source(cdx[key], spdx[key]),
+                                     'unresolved')
+            self.assertIn('pkg-config reports wolfssl 9.9.9', stderr)
+
+    def test_trusted_pkg_config_version_is_recorded(self):
+        # An empty wolfcrypt= gives no version, so wolfcrypt inherits.
+        cdx, spdx, _ = self._generate('--trust-pkg-config', 'wolfssl',
+                                      '--dep-version', 'wolfcrypt=')
+        self.assertEqual(cdx['wolfssl']['cpe'],
+                         'cpe:2.3:a:wolfssl:wolfssl:9.9.9:*:*:*:*:*:*:*')
+        self.assertEqual(spdx['wolfssl']['versionInfo'], '9.9.9')
+        self.assertEqual(cdx['wolfcrypt']['version'], '9.9.9')
+        for key in ('wolfssl', 'wolfcrypt'):
+            with self.subTest(dep=key):
+                self.assertEqual(self._source(cdx[key], spdx[key]),
+                                 'pkg-config')
+
+    def test_pkg_config_variable_names_the_build_pkg_config(self):
+        cross = self._write('cross-pkg-config',
+                            '#!/bin/sh\n[ "$1" = --static ] && echo 7.7.7\n')
+        os.chmod(cross, 0o755)
+        cdx, _, _ = self._generate('--trust-pkg-config', 'wolfssl',
+                                   env={'PKG_CONFIG': cross + ' --static'})
+        self.assertEqual(cdx['wolfssl']['version'], '7.7.7')
+
+    def test_trust_rejects_a_key_without_pkg_config(self):
+        with self.assertRaises(SystemExit):
+            gs._parse_trusted_deps(['wolfcrypt'])
+
+    def test_explicit_version_skips_pkg_config(self):
+        cdx, spdx, stderr = self._generate('--dep-version', 'wolfssl=5.9.4')
+        self.assertEqual(cdx['wolfssl']['version'], '5.9.4')
+        self.assertEqual(self._source(cdx['wolfssl'], spdx['wolfssl']),
+                         'explicit')
+        self.assertNotIn('pkg-config reports', stderr)

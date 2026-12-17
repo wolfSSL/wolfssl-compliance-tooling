@@ -85,6 +85,20 @@ a fourth number leaves the version unrecorded, and in a
 `--dep-version libwebsockets=` value it is an error. Releases before 4.0 get
 the licence `NOASSERTION`.
 
+A dependency version that only pkg-config reports describes the host's
+installed copy, so it is withheld (no version, PURL or CPE) unless
+`--trust-pkg-config KEY` names that dependency (Make and autotools
+`SBOM_TRUST_PKG_CONFIG=KEY...`, CMake `TRUST_PKG_CONFIG KEY...`). Name a
+dependency only when the build found it through pkg-config. gen-sbom runs
+`$PKG_CONFIG` when set; autotools and Make pass the build's `PKG_CONFIG`,
+`PKG_CONFIG_PATH` and `PKG_CONFIG_LIBDIR`, CMake its `PKG_CONFIG_EXECUTABLE`
+and the configure-time paths. A gen-sbom older than 1.13 records every
+pkg-config version, so the driver and autotools refuse a trust list with one
+and warn when it records a dependency. Each dependency records how its version
+was resolved in `wolfssl:sbom:dep-version-source`: `explicit`, `pkg-config`,
+`inherited` or `unresolved`. wolfcrypt takes the source of the wolfssl version
+it inherits.
+
 Copyright: the line reads `Copyright (C) <start>-<build year> <supplier>`, or
 the start year alone when the build year is not later, as with an old
 `SOURCE_DATE_EPOCH`. `--copyright-start` (Make, autotools:

@@ -19,6 +19,7 @@ for a in "$@"; do
     if [ "$prev" = --cflags-file ]; then cp "$a" "$STUB_OUT.cflags"; fi
     prev=$a
 done > "$STUB_OUT"
+printf '%s\n' "PKG_CONFIG=$PKG_CONFIG" > "$STUB_OUT.env"
 """
 
 
@@ -49,6 +50,7 @@ class RecipeTests(unittest.TestCase):
             f"include {SBOM_MK}\n"
             f"{after}\n")
         env = os.environ.copy()
+        env.pop("PKG_CONFIG", None)
         env["STUB_OUT"] = str(self.out)
         return subprocess.run(
             [MAKE, "--no-print-directory", *args], cwd=self.dir, env=env,
@@ -209,6 +211,113 @@ class RecipeTests(unittest.TestCase):
         args = self._args()
         self.assertFalse(any(a.startswith("--cflags") for a in args))
         self.assertEqual(args[args.index("--options-h") + 1], "opt.h")
+
+    def _wolfssl_tree(self, files):
+        tree = self.dir / "wolfssl"
+        (tree / "wolfssl").mkdir(parents=True)
+        for name, body in files.items():
+            (tree / name).write_text(body)
+        return tree
+
+    def test_wolfssl_version_falls_back_to_configure_ac(self):
+        tree = self._wolfssl_tree(
+            {"configure.ac": "AC_INIT([wolfssl],[5.9.4],[x],[wolfssl])\n"})
+        result = self._make(
+            f"SBOM_NAME := demo\nSBOM_LIB := libdemo.a\n"
+            f"SBOM_DEP_WOLFSSL := yes\nSBOM_DEP_WOLFCRYPT := yes\n"
+            f"WOLFSSL_DIR := {tree}\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        joined = " ".join(self._args())
+        self.assertIn("--dep-version wolfssl=5.9.4", joined)
+        self.assertIn("--dep-version wolfcrypt=5.9.4", joined)
+
+    def test_wolfssl_dir_without_a_version_fails(self):
+        tree = self._wolfssl_tree({})
+        rules = (
+            "HAL_NAME := demo\nHAL_LIB := libdemo.a\n"
+            "HAL_DEP_WOLFSSL := yes\n"
+            "$(eval $(call wolfssl_compliance_tooling_sbom_rule,sbom-hal,HAL_))\n"
+        )
+        result = self._make(f"SBOM_NAME := unused\nWOLFSSL_DIR := {tree}\n",
+                            "sbom-hal", after=rules)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("cannot read the wolfSSL version", result.stderr)
+        self.assertIn("Set HAL_WOLFSSL_VERSION=X.Y.Z", result.stderr)
+        self.assertFalse(self.out.exists())
+
+    def _wolf_versions(self):
+        return [a for a in self._args()
+                if a.startswith(("wolfssl=", "wolfcrypt="))]
+
+    def test_explicit_wolfssl_version_skips_wolfssl_dir(self):
+        # wolfcrypt gets no tree version, so gen-sbom gives it 5.8.0.
+        tree = self._wolfssl_tree({})
+        result = self._make(
+            f"SBOM_NAME := demo\nSBOM_LIB := libdemo.a\n"
+            f"SBOM_DEP_WOLFSSL := yes\nSBOM_DEP_WOLFCRYPT := yes\n"
+            f"WOLFSSL_DIR := {tree}\nSBOM_DEP_VERSION := wolfssl=5.8.0\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._wolf_versions(), ["wolfssl=5.8.0"])
+
+    def test_wolfssl_version_variable_still_wins(self):
+        # As on master, $(2)WOLFSSL_VERSION follows SBOM_DEP_VERSION.
+        base = ("SBOM_NAME := demo\nSBOM_LIB := libdemo.a\n"
+                "SBOM_WOLFSSL_VERSION := 5.9.4\n"
+                "SBOM_DEP_VERSION := wolfssl=5.8.0\nSBOM_DEP_WOLFCRYPT := yes\n")
+        for wolfssl, want in (("yes", ["wolfssl=5.8.0", "wolfssl=5.9.4",
+                                       "wolfcrypt=5.9.4"]),
+                              ("no", ["wolfssl=5.8.0", "wolfcrypt=5.9.4"])):
+            with self.subTest(dep_wolfssl=wolfssl):
+                result = self._make(base + f"SBOM_DEP_WOLFSSL := {wolfssl}\n")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(self._wolf_versions(), want)
+        result = self._make(base + "SBOM_DEP_VERSION += wolfcrypt=5.7.0\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._wolf_versions(),
+                         ["wolfssl=5.8.0", "wolfcrypt=5.7.0"])
+
+    def test_empty_wolfssl_version_reads_wolfssl_dir(self):
+        tree = self._wolfssl_tree(
+            {"configure.ac": "AC_INIT([wolfssl],[5.9.4],[x],[wolfssl])\n"})
+        result = self._make(
+            f"SBOM_NAME := demo\nSBOM_LIB := libdemo.a\n"
+            f"SBOM_DEP_WOLFSSL := yes\nWOLFSSL_DIR := {tree}\n"
+            f"SBOM_DEP_VERSION := wolfssl=\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._wolf_versions(),
+                         ["wolfssl=", "wolfssl=5.9.4"])
+
+    def test_later_empty_version_reads_wolfssl_dir(self):
+        tree = self._wolfssl_tree(
+            {"configure.ac": "AC_INIT([wolfssl],[5.9.4],[x],[wolfssl])\n"})
+        result = self._make(
+            f"SBOM_NAME := demo\nSBOM_LIB := libdemo.a\n"
+            f"SBOM_DEP_WOLFSSL := yes\nSBOM_DEP_WOLFCRYPT := yes\n"
+            f"WOLFSSL_DIR := {tree}\nSBOM_DEP_VERSION := wolfssl=5.8.0 "
+            f"wolfssl= wolfcrypt=5.8.0 wolfcrypt=\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self._wolf_versions()[-2:],
+                         ["wolfssl=5.9.4", "wolfcrypt=5.9.4"])
+
+    def test_trust_pkg_config_is_opt_in(self):
+        base = "SBOM_NAME := demo\nSBOM_LIB := libdemo.a\n"
+        self.assertEqual(self._make(base).returncode, 0)
+        self.assertNotIn("--trust-pkg-config", self._args())
+        result = self._make(base + "SBOM_TRUST_PKG_CONFIG := wolfssl libz\n")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        args = self._args()
+        self.assertEqual(
+            [args[i + 1] for i, a in enumerate(args)
+             if a == "--trust-pkg-config"], ["wolfssl", "libz"])
+        # The build's pkg-config reaches gen-sbom only with a trust list.
+        tool = "PKG_CONFIG := /opt/it's/pkg-config\n"
+        for trust, want in (("", ""), ("libz", "/opt/it's/pkg-config")):
+            with self.subTest(trust=trust):
+                result = self._make(
+                    base + tool + f"SBOM_TRUST_PKG_CONFIG := {trust}\n")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(Path(f"{self.out}.env").read_text(),
+                                 f"PKG_CONFIG={want}\n")
 
 
 if __name__ == "__main__":

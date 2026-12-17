@@ -563,6 +563,11 @@ def main():
                          "support).")
     ap.add_argument("--dep-version", action="append", default=[],
                     help="Dependency version, e.g. wolfssl=5.9.2 (repeatable).")
+    ap.add_argument("--trust-pkg-config", action="append", default=[],
+                    metavar="KEY",
+                    help="Record the version pkg-config reports for KEY "
+                         "(repeatable), when pkg-config located the library "
+                         "the build linked.")
     ap.add_argument("--crypto-only", default="",
                     help="auto|yes|no. Whether only the wolfCrypt subset of "
                          "the wolfSSL release is compiled in. The generator "
@@ -748,6 +753,18 @@ def main():
                 if key not in DEP_KEYS or gen_sbom_supports(
                         args.python, gen_sbom, "--dep-" + key):
                     cmd += ["--dep-version", dv]
+        if gen_sbom_supports(args.python, gen_sbom, "--trust-pkg-config"):
+            for key in args.trust_pkg_config:
+                cmd += ["--trust-pkg-config", key]
+        elif args.trust_pkg_config:
+            sys.exit("ERROR: this gen-sbom has no --trust-pkg-config support "
+                     "and would record every dependency version pkg-config "
+                     "reports. Use a gen-sbom of 1.13 or later.")
+        elif any(flag.startswith("--dep-") and value.strip().lower() == "yes"
+                 for flag, value in zip(cmd, cmd[1:])):
+            print("WARNING: this gen-sbom has no --trust-pkg-config support; "
+                  "it records the pkg-config version of any dependency "
+                  "without a --dep-version.", file=sys.stderr)
         if args.macro_prefix:
             if gen_sbom_supports(args.python, gen_sbom, "--macro-prefix"):
                 for prefix in args.macro_prefix:
