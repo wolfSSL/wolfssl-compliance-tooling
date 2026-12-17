@@ -412,6 +412,7 @@ class TestDriverForwarding(_ZephyrTest):
             "--component-type", "firmware",
             "--dep-wolfssl", "yes", "--dep-wolfcrypt", "yes",
             "--dep-openssl", "no",
+            "--dep-libcurl", "yes", "--dep-libwebsockets", "no",
             "--dep-version", "wolfssl=5.9.2",
             "--dep-version", "wolfcrypt=5.9.2"])
         pairs = list(zip(argv, argv[1:]))
@@ -422,6 +423,8 @@ class TestDriverForwarding(_ZephyrTest):
                      ("--dep-wolfssl", "yes"),
                      ("--dep-wolfcrypt", "yes"),
                      ("--dep-openssl", "no"),
+                     ("--dep-libcurl", "yes"),
+                     ("--dep-libwebsockets", "no"),
                      ("--dep-version", "wolfssl=5.9.2"),
                      ("--dep-version", "wolfcrypt=5.9.2"),
                      ("--root", self.mod)):

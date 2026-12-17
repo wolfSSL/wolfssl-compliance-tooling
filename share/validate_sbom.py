@@ -16,8 +16,9 @@ on a broken generator. It is not a full schema validator.
       name must exist and carry a real version. NOASSERTION does not
       count. Nested sub-components
       count, since wolfcrypt ships inside wolfssl. wolfcrypt is provenance
-      only (PURL, no CPE); matching rides on the parent wolfssl CPE. Every
-      other required dep must also carry a CPE.
+      only (PURL, no CPE); matching rides on the parent wolfssl CPE.
+      libwebsockets has no NVD CPE. Every other required dep must also
+      carry a CPE.
 
   SPDX (*.spdx.json):
     * spdxVersion starts with "SPDX-2"
@@ -40,7 +41,8 @@ import sys
 # Nested wolfcrypt is a provenance component. NVD files crypto CVEs against
 # wolfssl, not wolfcrypt; requiring a wolfcrypt CPE would fail a correct
 # SBOM and would later double-match. The unique id is the PURL.
-_CPE_OPTIONAL_DEPS = frozenset({"wolfcrypt"})
+# libwebsockets has no CPE in the NVD dictionary.
+_CPE_OPTIONAL_DEPS = frozenset({"wolfcrypt", "libwebsockets"})
 
 
 def _real_version(value):
@@ -106,7 +108,7 @@ def validate_cyclonedx(path, d, name_prefix, min_properties, require_deps):
         if dep_name in _CPE_OPTIONAL_DEPS:
             if not matches[0].get("purl"):
                 fail(path, f"dependency component {dep_name!r} has no purl "
-                           f"(provenance id; matching uses the wolfssl CPE)")
+                           f"(it has no CPE, so the PURL is its only id)")
             continue
         if not matches[0].get("cpe"):
             fail(path, f"dependency component {dep_name!r} has no cpe "

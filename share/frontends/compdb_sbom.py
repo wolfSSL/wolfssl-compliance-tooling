@@ -129,6 +129,8 @@ def main():
     ap.add_argument('--dep-wolfssl', default=None)
     ap.add_argument('--dep-wolfcrypt', default=None)
     ap.add_argument('--dep-openssl', default=None)
+    ap.add_argument('--dep-libcurl', default=None)
+    ap.add_argument('--dep-libwebsockets', default=None)
     ap.add_argument('--dep-version', action='append', default=[],
                     help='Dependency version, e.g. wolfssl=5.9.2 (repeatable).')
     ap.add_argument('--options-h', default=None,
@@ -325,6 +327,8 @@ def main():
                       ('--dep-wolfssl', args.dep_wolfssl),
                       ('--dep-wolfcrypt', args.dep_wolfcrypt),
                       ('--dep-openssl', args.dep_openssl),
+                      ('--dep-libcurl', args.dep_libcurl),
+                      ('--dep-libwebsockets', args.dep_libwebsockets),
                       ('--settings-h', args.settings_h),
                       ('--crypto-only', args.crypto_only),
                       ('--gen-sbom', args.gen_sbom),

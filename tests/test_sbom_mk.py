@@ -66,7 +66,9 @@ class RecipeTests(unittest.TestCase):
             "SBOM_SRCS := a.c b.c\n"
             "SBOM_CFLAGS := -DFOO=1 -DSIZE=$$(( 4 - 1 ))\n"
             "SBOM_VERSION := 1.2.3\n"
-            "SBOM_DEP_VERSION := one=1 two=2\n")
+            "SBOM_DEP_VERSION := one=1 two=2\n"
+            "SBOM_DEP_LIBCURL := yes\n"
+            "SBOM_DEP_LIBWEBSOCKETS := no\n")
         self.assertEqual(result.returncode, 0, result.stderr)
         args = self._args()
         self.assertEqual(args[:2], ["--name", "demo"])
@@ -78,6 +80,8 @@ class RecipeTests(unittest.TestCase):
         self.assertEqual(args[args.index("--version") + 1], "1.2.3")
         joined = " ".join(args)
         self.assertIn("--dep-version one=1 --dep-version two=2", joined)
+        self.assertIn("--dep-libcurl yes", joined)
+        self.assertIn("--dep-libwebsockets no", joined)
         self.assertNotIn("--lib", args)
 
     def test_second_target_from_call(self):
