@@ -28,6 +28,9 @@ from datetime import datetime, timezone
 # shapes because dropping --dep-liboqs did not bump it, leaving vendored
 # copies indistinguishable by the only identifier the SBOM records.
 #
+# 1.13 A dependency version pkg-config reports is withheld unless
+#      --trust-pkg-config names that dependency.  Each dependency records
+#      how its version was resolved (wolfssl:sbom:dep-version-source).
 # 1.12 Dependency components for libcurl (--dep-libcurl) and libwebsockets
 #      (--dep-libwebsockets).  libcurl carries a second NVD CPE, in SPDX
 #      externalRefs and in CycloneDX evidence.identity.
@@ -76,7 +79,7 @@ from datetime import datetime, timezone
 #      -only/-or-later distinction cannot be inferred.
 # 1.2  Dropped --dep-liboqs (unversioned; see above).
 GEN_SBOM_TOOL_NAME = 'wolfssl-sbom-gen'
-GEN_SBOM_VERSION = '1.12'
+GEN_SBOM_VERSION = '1.13'
 
 _WEAK_ENTROPY_NOTE = (
     'WARNING: WOLFSSL_ACCEPT_WEAK_ENTROPY permits weak or deterministic '
@@ -309,7 +312,8 @@ def derived_uuid(*parts):
 
 
 def config_identity(lib_hash, license_id, build_props, enabled_deps,
-                    dep_versions, *, supplier=None, component_type=None,
+                    dep_versions, *, dep_version_sources=None,
+                    supplier=None, component_type=None,
                     license_text=None, hash_kind=None, hash_source=None,
                     file_names=None, wolfssl_subset=None, subset_basis=None,
                     copyright_start=DEFAULT_COPYRIGHT_START,
@@ -345,6 +349,8 @@ def config_identity(lib_hash, license_id, build_props, enabled_deps,
         _field('prop', f'{k}={v}')
     for key in sorted(enabled_deps):
         _field('dep', f'{key}={dep_versions.get(key) or ""}')
+    for key in sorted(dep_version_sources or {}):
+        _field('dep_source', f'{key}={dep_version_sources[key]}')
     _field('supplier', supplier)
     _field('component_type', component_type)
     # Digested, not embedded: the text is a document field of its own and can
@@ -469,11 +475,12 @@ def dep_license(key, version):
     return license_id(version) if callable(license_id) else license_id
 
 
-# Known metadata for optional external dependencies.  Version is detected
-# at runtime via pkg-config; falls back to None.  Each entry must describe
-# the *linked artefact* (so vulnerability scanners like OSV / Grype / Trivy
-# / Dependency-Track resolve CVEs against the right package).  Algorithm
-# enablement is captured separately via build_props (HAVE_FALCON, ...).
+# Known metadata for optional external dependencies.  Version comes from
+# --dep-version, or from pkg-config for a key --trust-pkg-config names.
+# Each entry must describe the *linked artefact* (so vulnerability scanners
+# like OSV / Grype / Trivy / Dependency-Track resolve CVEs against the right
+# package).  Algorithm enablement is captured separately via build_props
+# (HAVE_FALCON, ...).
 #
 # Every linked-library entry carries both machine-resolvable identifiers,
 # because the two scanner families do not agree on one.  PURL serves the
@@ -863,10 +870,14 @@ def sha1_sha256_file(path):
 
 
 def pkgconfig_version(pkgname):
-    """Return version string from pkg-config, or None if unavailable."""
+    """Return version string from pkg-config ($PKG_CONFIG, as autoconf
+    and CMake name the build's own), or None if unavailable."""
+    cmd = (os.environ.get('PKG_CONFIG') or '').strip() or 'pkg-config'
+    # Autoconf word-splits PKG_CONFIG, as in `pkg-config --static`.
+    argv = [cmd] if os.path.isfile(cmd) else cmd.split()
     try:
         r = subprocess.run(
-            ['pkg-config', '--modversion', pkgname],
+            [*argv, '--modversion', pkgname],
             capture_output=True, text=True
         )
         if r.returncode == 0:
@@ -884,9 +895,8 @@ def dep_version(key, overrides=None):
          --dep-version CLI flag).  This is the only path that works
          for embedded / cross-compile builds where pkg-config is not
          available on the host that runs gen-sbom.
-      2. `pkg-config --modversion <pkgconfig>`.  Used by the autotools
-         path on a typical Linux server where the linked dep was
-         installed via the system package manager.
+      2. `pkg-config --modversion <pkgconfig>`.  `_resolve_dep_versions`
+         keeps this answer only for a key --trust-pkg-config names.
       3. None.  Caller emits NOASSERTION (SPDX) / omits the version
          (CycloneDX).
 
@@ -1398,7 +1408,8 @@ def generate_cdx(name, version, supplier, license_id, license_text, lib_hash,
                  hash_source='lib', srcs_basenames=None, file_entries=None,
                  component_type='library', wolfssl_subset=None,
                  subset_basis=None, copyright_start=DEFAULT_COPYRIGHT_START,
-                 macro_prefixes=None, weak_entropy=False):
+                 macro_prefixes=None, weak_entropy=False,
+                 dep_version_sources=None):
     weak_entropy = weak_entropy or weak_entropy_permitted(build_props)
     bom_ref = derived_uuid(name, version, 'package')
     urls = project_urls(name)
@@ -1411,6 +1422,9 @@ def generate_cdx(name, version, supplier, license_id, license_text, lib_hash,
     dep_refs, dep_comps = {}, {}
     for key in enabled_deps:
         ref, comp = cdx_dep_component(name, version, key, dep_version_overrides)
+        if dep_version_sources:
+            comp['properties'] = [{'name': 'wolfssl:sbom:dep-version-source',
+                                   'value': dep_version_sources[key]}]
         dep_refs[key] = ref
         dep_comps[key] = comp
 
@@ -1583,7 +1597,8 @@ def generate_spdx(name, version, supplier, license_id, license_text, lib_hash,
                   document_namespace=None, file_entries=None,
                   component_type='library', wolfssl_subset=None,
                   subset_basis=None, copyright_start=DEFAULT_COPYRIGHT_START,
-                  macro_prefixes=None, weak_entropy=False):
+                  macro_prefixes=None, weak_entropy=False,
+                  dep_version_sources=None):
     weak_entropy = weak_entropy or weak_entropy_permitted(build_props)
     build_defines = ', '.join(k for k, _ in build_props)
     # Hash-kind / source-set / bomsh-traced-binary information used to
@@ -1600,13 +1615,16 @@ def generate_spdx(name, version, supplier, license_id, license_text, lib_hash,
     # them as first-class data instead of opaque text.
     annotations = []
 
-    def _annotate(payload):
-        annotations.append({
+    def _annotation(payload):
+        return {
             'annotationDate': timestamp,
             'annotationType': 'OTHER',
             'annotator': f'Tool: {GEN_SBOM_TOOL_NAME}-{GEN_SBOM_VERSION}',
             'comment': payload,
-        })
+        }
+
+    def _annotate(payload):
+        annotations.append(_annotation(payload))
 
     _annotate(f'wolfssl:sbom:hash-kind={hash_kind}')
     _annotate(f'wolfssl:sbom:hash-source={hash_source}')
@@ -1709,6 +1727,10 @@ def generate_spdx(name, version, supplier, license_id, license_text, lib_hash,
     dep_spdx_ids = {}
     for key in enabled_deps:
         spdx_id, pkg = spdx_dep_package(key, dep_version_overrides)
+        if dep_version_sources:
+            pkg['annotations'] = [_annotation(
+                'wolfssl:sbom:dep-version-source='
+                + dep_version_sources[key])]
         dep_spdx_ids[key] = spdx_id
         packages.append(pkg)
 
@@ -1791,7 +1813,19 @@ def _parse_dep_version_overrides(spec_list):
     return overrides
 
 
-def _resolve_dep_versions(enabled_deps, overrides):
+def _parse_trusted_deps(keys):
+    """Return the --trust-pkg-config keys, rejecting one pkg-config cannot
+    resolve."""
+    for key in keys:
+        if not DEP_META.get(key, {}).get('pkgconfig'):
+            known = sorted(k for k in DEP_META if DEP_META[k].get('pkgconfig'))
+            sys.exit(f"ERROR: --trust-pkg-config {key!r} names no dependency "
+                     f"with a pkg-config file. Known keys: "
+                     f"{', '.join(known)}.")
+    return set(keys)
+
+
+def _resolve_dep_versions(enabled_deps, overrides, trusted=()):
     """Resolve each enabled dependency's version exactly once, mutating and
     returning `overrides` so both the CDX and SPDX emitters reuse the same
     value instead of each re-invoking pkg-config.  Caching the result
@@ -1799,14 +1833,41 @@ def _resolve_dep_versions(enabled_deps, overrides):
     membership check rather than re-shelling to `pkg-config --modversion`, so
     a default --with-libz build calls pkg-config once per dep
     (not once per dep per output format) and the two documents can never
-    disagree if pkg-config output were ever non-deterministic."""
+    disagree if pkg-config output were ever non-deterministic.
+
+    A pkg-config answer for a key outside `trusted` is cached as None: it
+    names the host's installed copy, which the build need not have used."""
     for key in enabled_deps:
         if key not in overrides:
-            overrides[key] = dep_version(key, overrides)
+            version = dep_version(key, overrides)
+            if version and key not in trusted:
+                print(f"WARNING: pkg-config reports {DEP_META[key]['name']} "
+                      f"{version} on this host, which the build may not have "
+                      "used; not recording it. Pass --dep-version "
+                      f"{key}=X.Y.Z, or --trust-pkg-config {key} if "
+                      "pkg-config located the linked library.",
+                      file=sys.stderr)
+                version = None
+            overrides[key] = version
     return overrides
 
 
-def _inherit_wolfcrypt_version(enabled_deps, overrides, name, version):
+def _dep_version_sources(enabled_deps, explicit_keys, overrides):
+    """Return how each enabled dependency's version was resolved, before
+    `_inherit_wolfcrypt_version` runs."""
+    sources = {}
+    for key in enabled_deps:
+        if not overrides.get(key):
+            sources[key] = 'unresolved'
+        elif key in explicit_keys:
+            sources[key] = 'explicit'
+        else:
+            sources[key] = 'pkg-config'
+    return sources
+
+
+def _inherit_wolfcrypt_version(enabled_deps, overrides, name, version,
+                               sources=None):
     """Give wolfcrypt a version so its PURL is not dropped.
 
     wolfcrypt has no pkg-config file of its own, so `dep_version` can never
@@ -1815,7 +1876,7 @@ def _inherit_wolfcrypt_version(enabled_deps, overrides, name, version):
     version.
 
     MUST be called AFTER `_resolve_dep_versions`.  The wolfssl version
-    normally arrives from pkg-config rather than from `--dep-version`, so
+    can arrive from pkg-config rather than from `--dep-version`, so
     inheriting before the resolve step only ever saw an explicit override: a
     downstream embedder such as wolfBoot that did not pass
     `--dep-version wolfssl=` emitted a wolfcrypt component with no version
@@ -1824,13 +1885,20 @@ def _inherit_wolfcrypt_version(enabled_deps, overrides, name, version):
     Tests the value rather than the key, because `_resolve_dep_versions`
     caches a None for every dep pkg-config cannot resolve, so by this point
     'wolfcrypt' is always present in `overrides`.
+
+    `sources`, when given, gets wolfcrypt's source: the wolfssl source, or
+    'inherited' for the package version.
     """
     if 'wolfcrypt' not in enabled_deps or overrides.get('wolfcrypt'):
         return overrides
     if overrides.get('wolfssl'):
         overrides['wolfcrypt'] = overrides['wolfssl']
-    elif name.lower() == 'wolfssl':
+        if sources is not None:
+            sources['wolfcrypt'] = sources.get('wolfssl', 'explicit')
+    elif name.lower() == 'wolfssl' and version:
         overrides['wolfcrypt'] = version
+        if sources is not None:
+            sources['wolfcrypt'] = 'inherited'
     return overrides
 def _enabled_deps(dep_flags):
     """Return the enabled dependency keys, rejecting values outside {yes, no}.
@@ -1965,8 +2033,9 @@ def main():
                              '(for downstream wolfSSL-stack products such as '
                              'wolfSSH / wolfMQTT that link libwolfssl). '
                              'wolfSSL\'s own SBOM leaves this off. Combine '
-                             'with --dep-version wolfssl=X.Y.Z on hosts '
-                             'without wolfssl.pc.')
+                             'with --dep-version wolfssl=X.Y.Z, or with '
+                             '--trust-pkg-config wolfssl when pkg-config '
+                             'found the linked library.')
     parser.add_argument('--dep-wolfcrypt', default='no',
                         help='yes to record wolfcrypt as a nested component '
                              '(supplier, version, PURL). Matching stays on '
@@ -1989,27 +2058,42 @@ def main():
                         help='yes to record openssl as a dependency component '
                              '(for OpenSSL-compat products such as wolfProvider '
                              '/ wolfEngine that link libcrypto/libssl). Combine '
-                             'with --dep-version openssl=X.Y.Z on hosts without '
-                             'openssl.pc.')
+                             'with --dep-version openssl=X.Y.Z, or with '
+                             '--trust-pkg-config openssl when pkg-config found '
+                             'the linked library.')
     parser.add_argument('--dep-libz', default='no',
-                        help='yes if built with --with-libz')
+                        help='yes if built with --with-libz. Combine with '
+                             '--dep-version libz=X.Y.Z, or with '
+                             '--trust-pkg-config libz when pkg-config found '
+                             'the linked library.')
     parser.add_argument('--dep-libcurl', default='no',
                         help='yes to record libcurl as a dependency component '
                              '(wolfMQTT\'s curl backend). Combine with '
-                             '--dep-version libcurl=X.Y.Z on hosts without '
-                             'libcurl.pc.')
+                             '--dep-version libcurl=X.Y.Z, or with '
+                             '--trust-pkg-config libcurl when pkg-config found '
+                             'the linked library.')
     parser.add_argument('--dep-libwebsockets', default='no',
                         help='yes to record libwebsockets as a dependency '
                              'component (wolfMQTT\'s WebSocket support). '
-                             'Combine with --dep-version libwebsockets=X.Y.Z '
-                             'on hosts without libwebsockets.pc.')
+                             'Combine with --dep-version libwebsockets=X.Y.Z, '
+                             'or with --trust-pkg-config libwebsockets when '
+                             'pkg-config found the linked library.')
     parser.add_argument('--dep-version', action='append', default=[],
                         metavar='KEY=VERSION',
-                        help='Override pkg-config version detection for a '
-                             'dependency (repeatable). KEY is one of: '
-                             + ', '.join(sorted(DEP_META)) + '. Required '
-                             'on hosts without pkg-config (typical embedded '
-                             'cross-compile setups).')
+                        help='Record this version for a dependency '
+                             '(repeatable). KEY is one of: '
+                             + ', '.join(sorted(DEP_META)) + '. Without it, '
+                             'a version is recorded only from pkg-config for '
+                             'a key --trust-pkg-config names.')
+    parser.add_argument('--trust-pkg-config', action='append', default=[],
+                        metavar='KEY',
+                        help='Record the version pkg-config reports for KEY '
+                             '(repeatable), when pkg-config located the '
+                             'library the build linked. Otherwise its '
+                             'version, purl and cpe are withheld. KEY is one '
+                             'of: ' + ', '.join(sorted(
+                                 k for k in DEP_META
+                                 if DEP_META[k].get('pkgconfig'))) + '.')
     parser.add_argument('--document-namespace', default='',
                         metavar='URI',
                         help='Override SPDX documentNamespace.  Default '
@@ -2091,12 +2175,16 @@ def main():
         ('libwebsockets', '--dep-libwebsockets', args.dep_libwebsockets),
     ])
     dep_version_overrides = _parse_dep_version_overrides(args.dep_version)
+    trusted_deps = _parse_trusted_deps(args.trust_pkg_config)
+    explicit_dep_keys = {k for k, v in dep_version_overrides.items() if v}
     # Resolve each enabled dependency's version once, here, and feed the
     # result to both the CDX and SPDX emitters via the overrides map (see
     # _resolve_dep_versions for the once-per-dep pkg-config rationale).
-    _resolve_dep_versions(enabled_deps, dep_version_overrides)
+    _resolve_dep_versions(enabled_deps, dep_version_overrides, trusted_deps)
+    dep_version_sources = _dep_version_sources(
+        enabled_deps, explicit_dep_keys, dep_version_overrides)
     _inherit_wolfcrypt_version(enabled_deps, dep_version_overrides,
-                               args.name, args.version)
+                               args.name, args.version, dep_version_sources)
 
     if args.license_override:
         license_id = args.license_override
@@ -2253,6 +2341,7 @@ def main():
     config_id = config_identity(
         lib_hash, license_id, build_props, enabled_deps,
         dep_version_overrides,
+        dep_version_sources=dep_version_sources,
         supplier=args.supplier,
         component_type=args.component_type,
         license_text=license_text,
@@ -2273,6 +2362,7 @@ def main():
         license_id, license_text, lib_hash, timestamp, year, serial,
         enabled_deps, build_props,
         dep_version_overrides=dep_version_overrides,
+        dep_version_sources=dep_version_sources,
         hash_kind=hash_kind, hash_source=hash_source,
         srcs_basenames=srcs_basenames,
         file_entries=file_entries,
@@ -2288,6 +2378,7 @@ def main():
         license_id, license_text, lib_hash, timestamp, year, doc_ns_uuid,
         enabled_deps, build_props,
         dep_version_overrides=dep_version_overrides,
+        dep_version_sources=dep_version_sources,
         hash_kind=hash_kind, hash_source=hash_source,
         srcs_basenames=srcs_basenames,
         document_namespace=(args.document_namespace or None),

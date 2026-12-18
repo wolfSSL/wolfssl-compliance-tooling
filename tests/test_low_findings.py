@@ -221,7 +221,7 @@ if "--help" in sys.argv:
     with open(os.path.join(here, "help-calls"), "a") as f:
         f.write("x")
     print("--document-namespace --component-type --dep-wolfssl --dep-version"
-          " --dep-libcurl")
+          " --dep-libcurl --trust-pkg-config")
     sys.exit(0)
 with open(os.path.join(here, "sde"), "w") as f:
     f.write(os.environ.get("SOURCE_DATE_EPOCH", ""))
@@ -337,6 +337,42 @@ class TestDriverGenSbomCalls(unittest.TestCase):
         # A misspelled key still reaches the generator's unknown-key check.
         self.assertIn(["--dep-version", "libcrul=8.11.1"], pairs)
         self.assertIn("no --dep-libwebsockets support", r.stderr)
+
+    def test_trust_pkg_config_is_forwarded(self):
+        root = os.path.join(self.dir, "src")
+        os.mkdir(root)
+        r = self._run_driver(root, dict(os.environ),
+                             extra=("--trust-pkg-config", "wolfssl",
+                                    "--trust-pkg-config", "libz"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        argv = self._read("argv").split("\n")
+        self.assertEqual(
+            [argv[i + 1] for i, a in enumerate(argv)
+             if a == "--trust-pkg-config"], ["wolfssl", "libz"])
+
+    def test_legacy_generator_cannot_enforce_trust(self):
+        # gen-sbom 1.12 records every pkg-config version it finds.
+        with open(self.gen, "w") as f:
+            f.write(_FAKE_GEN.replace(" --trust-pkg-config", " --dep-libz"))
+        root = os.path.join(self.dir, "src")
+        os.mkdir(root)
+        r = self._run_driver(root, dict(os.environ),
+                             extra=("--dep-libz", "yes",
+                                    "--trust-pkg-config", "libz"))
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("no --trust-pkg-config support", r.stderr)
+        self.assertIsNone(self._read("argv"))
+        r = self._run_driver(root, dict(os.environ),
+                             extra=("--dep-libz", "yes"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("WARNING: this gen-sbom has no --trust-pkg-config",
+                      r.stderr)
+        # A dependency the generator cannot record gets no warning.
+        r = self._run_driver(root, dict(os.environ),
+                             extra=("--dep-wolfssl", "no",
+                                    "--dep-libwebsockets", "yes"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("WARNING", r.stderr)
 
     def test_unset_value_uses_the_commit_time(self):
         _need_git(self)

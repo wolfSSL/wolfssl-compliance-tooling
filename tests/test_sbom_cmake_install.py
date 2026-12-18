@@ -236,7 +236,7 @@ class HelperConfigureTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
 
-    def _configure(self, body):
+    def _configure(self, body, *defs, env=None):
         src = self.dir / "src"
         src.mkdir()
         (src / "CMakeLists.txt").write_text(body)
@@ -245,7 +245,8 @@ class HelperConfigureTests(unittest.TestCase):
         build = self.dir / "build"
         result = run([
             CMAKE, "-S", str(src), "-B", str(build), "-G", "Unix Makefiles",
-        ])
+            *defs,
+        ], env=env)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         return build
 
@@ -287,6 +288,31 @@ wolfssl_compliance_tooling_add_sbom(
         self.assertNotIn("--dep-libcurl", text)
         self.assertNotIn("--dep-libwebsockets", text)
         self.assertNotIn("--crypto-only", text)
+        self.assertNotIn("--trust-pkg-config", text)
+
+    def test_trust_pkg_config_reaches_the_driver(self):
+        build = self._configure(f"""
+cmake_minimum_required(VERSION 3.16)
+project(sbomtest NONE)
+include("{BUILD / "sbom.cmake"}")
+wolfssl_compliance_tooling_add_sbom(
+    NAME demo
+    VERSION 1
+    LIB ${{CMAKE_CURRENT_BINARY_DIR}}/libdemo.a
+    OPTIONS_H ${{CMAKE_CURRENT_SOURCE_DIR}}/opts.h
+    LICENSE ${{CMAKE_CURRENT_SOURCE_DIR}}/LICENSE
+    TRUST_PKG_CONFIG wolfssl libz)
+""", "-DPKG_CONFIG_EXECUTABLE=/opt/x/bin/pkg-config",
+            env={k: v for k, v in dict(os.environ,
+                                       PKG_CONFIG_PATH="/a;/b").items()
+                 if k != "PKG_CONFIG_LIBDIR"})
+        text = self._build_text(build)
+        self.assertIn("--trust-pkg-config wolfssl --trust-pkg-config libz",
+                      text)
+        self.assertIn("PKG_CONFIG=/opt/x/bin/pkg-config", text)
+        # The configure-time state: an unset path stays unset at build time.
+        self.assertIn("--unset=PKG_CONFIG_LIBDIR", text)
+        self.assertIn("PKG_CONFIG_PATH=/a;/b", text)
 
     def test_transport_dependencies_reach_the_driver(self):
         build = self._configure(f"""
