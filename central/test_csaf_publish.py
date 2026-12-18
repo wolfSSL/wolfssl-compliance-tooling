@@ -111,9 +111,63 @@ class UnsignedPublishTests(unittest.TestCase):
             side = md_path.with_name(md_path.name + '.' + algo)
             self.assertEqual(side.read_text().split()[0], _sha(md_path, algo))
 
+    def _write_vex_sibling(self, cve='CVE-2026-5501'):
+        adv = ga.parse_record(json.loads(
+            (TESTDATA / f'{cve}.json').read_text()))
+        ov = json.loads(EXAMPLE_OVERLAY.read_text())
+        cdx = ga.generate_cdx_vex([adv], ov, adv['cve'], '2026-01-02T00:00:00Z')
+        (self.docs / f'{cve}.cdx.json').write_text(
+            json.dumps(cdx, indent=2) + '\n')
+
+    def test_publish_copies_vex_sibling(self):
+        # gen-advisory writes <stem>.cdx.json beside each <stem>.csaf.json.
+        # The publisher copies it under the canonical CSAF name, hashed,
+        # and keeps it out of index.txt (csaf-fetch derives the path).
+        self._write_vex_sibling()
+        csaf_root = self._publish()
+        doc = csaf_root / 'white' / '2026' / 'cve-2026-5501.json'
+        vex = csaf_root / 'white' / '2026' / 'cve-2026-5501.cdx.json'
+        self.assertTrue(doc.is_file())
+        self.assertTrue(vex.is_file())
+        self.assertEqual(vex.read_bytes(),
+                         (self.docs / 'CVE-2026-5501.cdx.json').read_bytes())
+        for algo in ('sha256', 'sha512'):
+            side = vex.with_name(vex.name + '.' + algo)
+            self.assertEqual(side.read_text().split()[0], _sha(vex, algo))
+        index = (csaf_root / 'index.txt').read_text().splitlines()
+        self.assertEqual(index, ['white/2026/cve-2026-5501.json'])
+        rows = [ln.split(',')[0] for ln in
+                (csaf_root / 'changes.csv').read_text().splitlines() if ln]
+        self.assertEqual(rows, ['white/2026/cve-2026-5501.json'])
+
+    def test_publish_keeps_the_copied_vex_file_on_keep(self):
+        self._write_vex_sibling()
+        csaf_root = self._publish()
+        vex = csaf_root / 'white' / '2026' / 'cve-2026-5501.cdx.json'
+        before = vex.read_bytes()
+        self._publish(extra=['--keep'])
+        self.assertEqual(vex.read_bytes(), before)
+        self.assertNotIn('.cdx.json', (csaf_root / 'index.txt').read_text())
+
+    def test_publish_warns_when_vex_sibling_missing(self):
+        # A docs directory without the .cdx.json sibling still publishes,
+        # but says so: the monthly csaf-fetch --vex check fails on those.
+        import contextlib
+        import io
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err):
+            csaf_root = self._publish()
+        self.assertIn('no .cdx.json VEX sibling', err.getvalue())
+        self.assertIn('white/2026/cve-2026-5501.json', err.getvalue())
+        vex = csaf_root / 'white' / '2026' / 'cve-2026-5501.cdx.json'
+        self.assertFalse(vex.exists())
+
     def test_unsigned_keep_drops_signatures_of_rewritten_files(self):
         import contextlib
         import io
+        # A complete docs set (with the VEX sibling) so the only thing
+        # this test can warn about is the --keep path itself.
+        self._write_vex_sibling()
         csaf_root = self._publish()
         doc = csaf_root / 'white' / '2026' / 'cve-2026-5501.json'
         kept = csaf_root / 'white' / '2026' / 'cve-1999-0001.json'
