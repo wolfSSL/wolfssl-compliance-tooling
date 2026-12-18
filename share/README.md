@@ -70,8 +70,20 @@ autotools `SBOM_MACRO_PREFIX`, CMake `MACRO_PREFIX`) to record only the macros
 whose name starts with that prefix, for example `WOLFCERT_`. `--crypto-only auto`
 still reads the full capture.
 
-Dependency (for linkers and bindings): `--dep-wolfssl`, `--dep-openssl`, and
+Dependency (for linkers and bindings): `--dep-wolfssl`, `--dep-wolfcrypt`,
+`--dep-openssl`, `--dep-libz`, `--dep-libcurl`, `--dep-libwebsockets` and
 `--dep-version` are passed through only when the generator supports them.
+libcurl carries both NVD CPEs (`haxx:curl` and `haxx:libcurl`): SPDX lists
+both, while CycloneDX puts the second in `evidence.identity`, which scanners
+matching on `cpe` do not read.
+
+libwebsockets has no NVD CPE, so its PURL is its only identifier. Its version
+keeps only `X.Y.Z` (a leading `v` is accepted), because `libwebsockets.pc`
+appends a build hash that can carry the builder's user and host name. A build
+of an exact `vX.Y.Z` tag records that tag. A prerelease (`-rc1`, an rc tag) or
+a fourth number leaves the version unrecorded, and in a
+`--dep-version libwebsockets=` value it is an error. Releases before 4.0 get
+the licence `NOASSERTION`.
 
 Copyright: the line reads `Copyright (C) <start>-<build year> <supplier>`, or
 the start year alone when the build year is not later, as with an old

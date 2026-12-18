@@ -47,6 +47,8 @@
 #   DEP_OPENSSL yes|no  Record OpenSSL as a dependency component.
 #   DEP_LIBZ yes|no   Record zlib. Pass the product's real option. The
 #                     default in gen-sbom is no.
+#   DEP_LIBCURL yes|no  Record libcurl as a dependency component.
+#   DEP_LIBWEBSOCKETS yes|no  Record libwebsockets as a dependency component.
 #   DOCUMENT_NAMESPACE <uri>  SPDX documentNamespace. Default is a
 #                     deterministic urn:uuid from the generator.
 #   CRYPTO_ONLY auto|yes|no  Whether only the wolfCrypt subset of wolfSSL is
@@ -165,7 +167,8 @@ function(wolfssl_compliance_tooling_add_sbom)
     set(_one NAME TARGET_NAME VERSION VERSION_FILE VERSION_MACRO LICENSE
              SBOM_GEN GEN_SBOM HOSTCC ROOT LIB STAGE_TARGET PYSPDXTOOLS
              USER_SETTINGS OPTIONS_H SETTINGS_H
-             DEP_WOLFSSL DEP_WOLFCRYPT DEP_OPENSSL DEP_LIBZ CRYPTO_ONLY
+             DEP_WOLFSSL DEP_WOLFCRYPT DEP_OPENSSL DEP_LIBZ DEP_LIBCURL
+             DEP_LIBWEBSOCKETS CRYPTO_ONLY
              CDX_OUT SPDX_OUT TV_OUT COMPONENT_TYPE DOCUMENT_NAMESPACE
              COPYRIGHT_START
              LICENSE_OVERRIDE LICENSE_TEXT
@@ -443,6 +446,12 @@ function(wolfssl_compliance_tooling_add_sbom)
     endif()
     if(NOT "${SB_DEP_LIBZ}" STREQUAL "")
         list(APPEND _cmd --dep-libz "${SB_DEP_LIBZ}")
+    endif()
+    if(NOT "${SB_DEP_LIBCURL}" STREQUAL "")
+        list(APPEND _cmd --dep-libcurl "${SB_DEP_LIBCURL}")
+    endif()
+    if(NOT "${SB_DEP_LIBWEBSOCKETS}" STREQUAL "")
+        list(APPEND _cmd --dep-libwebsockets "${SB_DEP_LIBWEBSOCKETS}")
     endif()
     if(NOT "${SB_CRYPTO_ONLY}" STREQUAL "")
         list(APPEND _cmd --crypto-only "${SB_CRYPTO_ONLY}")

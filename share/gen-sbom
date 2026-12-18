@@ -28,6 +28,9 @@ from datetime import datetime, timezone
 # shapes because dropping --dep-liboqs did not bump it, leaving vendored
 # copies indistinguishable by the only identifier the SBOM records.
 #
+# 1.12 Dependency components for libcurl (--dep-libcurl) and libwebsockets
+#      (--dep-libwebsockets).  libcurl carries a second NVD CPE, in SPDX
+#      externalRefs and in CycloneDX evidence.identity.
 # 1.11 A PDF passed to --license-text is recorded by its SHA-256 only.
 #      The pages, the directory, and the file name are not written, so a
 #      customer name in the path or in the agreement does not enter the
@@ -73,7 +76,7 @@ from datetime import datetime, timezone
 #      -only/-or-later distinction cannot be inferred.
 # 1.2  Dropped --dep-liboqs (unversioned; see above).
 GEN_SBOM_TOOL_NAME = 'wolfssl-sbom-gen'
-GEN_SBOM_VERSION = '1.11'
+GEN_SBOM_VERSION = '1.12'
 
 _WEAK_ENTROPY_NOTE = (
     'WARNING: WOLFSSL_ACCEPT_WEAK_ENTROPY permits weak or deterministic '
@@ -435,6 +438,37 @@ def write_json_atomic(obj, path):
         raise
 
 
+# libwebsockets.pc appends LWS_BUILD_HASH to X.Y.Z: `unknown`, or a git
+# describe, optionally after user@host-, that may name a parent repo's tag.
+_LWS_VERSION = re.compile(r'v?(\d+)\.(\d+)\.(\d+)(?:-(.+))?')
+_LWS_PRERELEASE = re.compile(
+    r'(?i)(?:^|(?:^|-)v\d+(?:\.\d+)*-)(?:rc|alpha|beta|pre)[.\d]*(?:-|$)')
+_LWS_EXACT_TAG = re.compile(r'(?:[^@]+@\S*-)?v(\d+)\.(\d+)\.(\d+)')
+
+
+def lws_release_version(version):
+    """Return the release X.Y.Z of a libwebsockets version, or None for a
+    prerelease or a version with more than three numbers."""
+    match = _LWS_VERSION.fullmatch(version or '')
+    if not match:
+        return None
+    suffix = match.group(4) or ''
+    if _LWS_PRERELEASE.search(suffix):
+        return None
+    # A build of an exact tag can carry the previous release's CMake version
+    # (v4.3.6 says 4.3.5); a parent repo's tag has another major.minor.
+    tag = _LWS_EXACT_TAG.fullmatch(suffix)
+    if tag and tag.group(1, 2) == match.group(1, 2):
+        return '.'.join(tag.group(1, 2, 3))
+    return '.'.join(match.group(1, 2, 3))
+
+
+def dep_license(key, version):
+    """Return the SPDX licence of DEP_META[key] at the resolved version."""
+    license_id = DEP_META[key]['license']
+    return license_id(version) if callable(license_id) else license_id
+
+
 # Known metadata for optional external dependencies.  Version is detected
 # at runtime via pkg-config; falls back to None.  Each entry must describe
 # the *linked artefact* (so vulnerability scanners like OSV / Grype / Trivy
@@ -451,6 +485,9 @@ def write_json_atomic(obj, path):
 # PURL is still invisible to a CPE-driven scan, so wolfssl itself must keep
 # its CPE.  Each `cpe` value must be the vendor:product pair NVD actually
 # registers; never synthesize one.  Omit `cpe` from DEP_META to skip it.
+# `cpe_aliases` lists further registered pairs for the same releases.
+# Optional: `release` cuts the recorded version, `license` may map it to a
+# listed SPDX id, and `supplier_type` defaults to Organization.
 DEP_META = {
     # wolfssl itself, declared as a dependency by downstream wolfSSL-stack
     # products (wolfSSH, wolfMQTT, wolfTPM, ...) that link libwolfssl.  Only
@@ -523,6 +560,35 @@ DEP_META = {
         'purl': lambda v: github_purl(
             'openssl', 'openssl', f'openssl-{identifier_version(v)}'),
         'cpe': lambda v: cpe23_uri('openssl', 'openssl', v),
+    },
+    # libcurl, for wolfMQTT's curl backend.  NVD files curl CVEs under both
+    # haxx:curl and haxx:libcurl, so the entry carries both.
+    'libcurl': {
+        'name': 'libcurl',
+        'supplier': 'Daniel Stenberg',
+        'supplier_type': 'Person',
+        'license': 'curl',
+        'download': 'https://github.com/curl/curl',
+        'pkgconfig': 'libcurl',
+        'purl': lambda v: github_purl(
+            'curl', 'curl',
+            'curl-' + identifier_version(v).replace('.', '_')),
+        'cpe': lambda v: cpe23_uri('haxx', 'curl', v),
+        'cpe_aliases': (lambda v: cpe23_uri('haxx', 'libcurl', v),),
+    },
+    # libwebsockets, for wolfMQTT's WebSocket support.  NVD has no CPE for it,
+    # so the entry is PURL only.  Releases before 4.0 were LGPL-2.1 based.
+    'libwebsockets': {
+        'name': 'libwebsockets',
+        'supplier': 'Andy Green',
+        'supplier_type': 'Person',
+        'license': lambda v: (
+            'MIT' if v and int(v.split('.')[0]) >= 4 else 'NOASSERTION'),
+        'download': 'https://github.com/warmcat/libwebsockets',
+        'pkgconfig': 'libwebsockets',
+        'release': lws_release_version,
+        'purl': lambda v: github_purl(
+            'warmcat', 'libwebsockets', f'v{identifier_version(v)}'),
     },
 }
 
@@ -830,11 +896,18 @@ def dep_version(key, overrides=None):
     the fallback here together with a `git_root` field on the DEP_META
     entry."""
     if overrides and key in overrides:
-        return overrides[key]
-    pkg = DEP_META[key].get('pkgconfig')
-    if not pkg:
-        return None
-    return pkgconfig_version(pkg)
+        version = overrides[key]
+    else:
+        pkg = DEP_META[key].get('pkgconfig')
+        version = pkgconfig_version(pkg) if pkg else None
+    release = DEP_META[key].get('release')
+    if not release or not version:
+        return version
+    cut = release(version)
+    if cut is None:
+        print(f"WARNING: the {DEP_META[key]['name']} version is not a "
+              "release; not recording it.", file=sys.stderr)
+    return cut
 
 
 # Patterns for #define names that pollute the SBOM with build-environment
@@ -1239,7 +1312,7 @@ def cdx_dep_component(name, pkg_version, key, dep_version_overrides=None):
         'type': 'library',
         'supplier': {'name': meta['supplier']},
         'name': meta['name'],
-        'licenses': [{'license': {'id': meta['license']}}],
+        'licenses': cdx_license_block(dep_license(key, version), None),
         'externalReferences': [{'type': 'vcs', 'url': meta['download']}],
     }
     if version:
@@ -1253,6 +1326,11 @@ def cdx_dep_component(name, pkg_version, key, dep_version_overrides=None):
         # without a resolved version.
         if meta.get('cpe'):
             comp['cpe'] = meta['cpe'](version)
+        # CycloneDX has one cpe field, so further CPEs go in identity evidence.
+        aliases = [alias(version) for alias in meta.get('cpe_aliases', ())]
+        if aliases:
+            comp['evidence'] = {'identity': [
+                {'field': 'cpe', 'concludedValue': cpe} for cpe in aliases]}
     else:
         print(f"WARNING: version unknown for {meta['name']}; "
               "omitting version, purl and cpe", file=sys.stderr)
@@ -1268,11 +1346,12 @@ def spdx_dep_package(key, dep_version_overrides=None):
         'SPDXID': spdx_id,
         'name': meta['name'],
         'versionInfo': version if version else 'NOASSERTION',
-        'supplier': f"Organization: {meta['supplier']}",
+        'supplier': f"{meta.get('supplier_type', 'Organization')}: "
+                    f"{meta['supplier']}",
         'downloadLocation': meta['download'],
         'filesAnalyzed': False,
-        'licenseConcluded': meta['license'],
-        'licenseDeclared': meta['license'],
+        'licenseConcluded': dep_license(key, version),
+        'licenseDeclared': dep_license(key, version),
         'copyrightText': 'NOASSERTION',
     }
     if version:
@@ -1282,6 +1361,12 @@ def spdx_dep_package(key, dep_version_overrides=None):
                 'referenceCategory': 'SECURITY',
                 'referenceType': 'cpe23Type',
                 'referenceLocator': meta['cpe'](version),
+            })
+        for alias in meta.get('cpe_aliases', ()):
+            refs.append({
+                'referenceCategory': 'SECURITY',
+                'referenceType': 'cpe23Type',
+                'referenceLocator': alias(version),
             })
         refs.append({
             'referenceCategory': 'PACKAGE-MANAGER',
@@ -1696,6 +1781,12 @@ def _parse_dep_version_overrides(spec_list):
             sys.exit(
                 f"ERROR: --dep-version key {key!r} is not a known wolfSSL "
                 f"dependency. Known keys: {', '.join(sorted(DEP_META))}.")
+        release = DEP_META[key].get('release')
+        if release:
+            value = release(value)
+            if not value:
+                sys.exit(f"ERROR: --dep-version {spec!r} has no X.Y.Z "
+                         f"release for {key}.")
         overrides[key] = value
     return overrides
 
@@ -1902,6 +1993,16 @@ def main():
                              'openssl.pc.')
     parser.add_argument('--dep-libz', default='no',
                         help='yes if built with --with-libz')
+    parser.add_argument('--dep-libcurl', default='no',
+                        help='yes to record libcurl as a dependency component '
+                             '(wolfMQTT\'s curl backend). Combine with '
+                             '--dep-version libcurl=X.Y.Z on hosts without '
+                             'libcurl.pc.')
+    parser.add_argument('--dep-libwebsockets', default='no',
+                        help='yes to record libwebsockets as a dependency '
+                             'component (wolfMQTT\'s WebSocket support). '
+                             'Combine with --dep-version libwebsockets=X.Y.Z '
+                             'on hosts without libwebsockets.pc.')
     parser.add_argument('--dep-version', action='append', default=[],
                         metavar='KEY=VERSION',
                         help='Override pkg-config version detection for a '
@@ -1986,6 +2087,8 @@ def main():
         ('wolfcrypt', '--dep-wolfcrypt', args.dep_wolfcrypt),
         ('openssl',   '--dep-openssl',   args.dep_openssl),
         ('libz',      '--dep-libz',      args.dep_libz),
+        ('libcurl',   '--dep-libcurl',   args.dep_libcurl),
+        ('libwebsockets', '--dep-libwebsockets', args.dep_libwebsockets),
     ])
     dep_version_overrides = _parse_dep_version_overrides(args.dep_version)
     # Resolve each enabled dependency's version once, here, and feed the

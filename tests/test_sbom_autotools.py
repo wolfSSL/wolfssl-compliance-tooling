@@ -41,6 +41,20 @@ include tools/sbom/sbom.am
 
 FIXTURE_C = "int fixture_answer(void) { return 42; }\n"
 
+# A generator from before --dep-libcurl: it rejects the flag and the key.
+OLD_GEN = """\
+import os, subprocess, sys
+gen, argv = os.environ["REAL_GEN_SBOM"], sys.argv[1:]
+if "--help" in argv:
+    out = subprocess.run([sys.executable, gen, "--help"], text=True,
+                         capture_output=True).stdout
+    print(out.replace("--dep-libcurl", "").replace("--dep-libwebsockets", ""))
+    sys.exit(int(os.environ.get("HELP_STATUS", "0")))
+if any("libcurl" in a or "libwebsockets" in a for a in argv):
+    sys.exit("old gen-sbom: unknown argument")
+sys.exit(subprocess.run([sys.executable, gen, *argv]).returncode)
+"""
+
 LICENSING = ("fixture is licensed under the GPLv3 (or at your option any "
              "later version).\n")
 
@@ -149,6 +163,47 @@ class TestSbomAmHashesInstalledLibrary(unittest.TestCase):
                                    capture_output=True, text=True)
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn(error, r.stdout + r.stderr)
+
+    def test_transport_dependencies_are_recorded(self):
+        src, env = self._configure_fixture()
+        self._run(["make", "sbom", "SBOM_DEP_LIBCURL=yes",
+                   "SBOM_DEP_LIBWEBSOCKETS=yes",
+                   "SBOM_DEP_VERSIONS=libcurl=8.11.1 libwebsockets=4.3.3"],
+                  src, env)
+        with open(os.path.join(src, "fixture-1.0.0.cdx.json"),
+                  encoding="utf-8") as f:
+            comps = {c["name"]: c for c in json.load(f)["components"]}
+        self.assertEqual(comps["libcurl"]["version"], "8.11.1")
+        self.assertEqual(comps["libwebsockets"]["version"], "4.3.3")
+
+        old_gen = os.path.join(self.tmp, "old-gen")
+        with open(old_gen, "w", encoding="utf-8") as f:
+            f.write(OLD_GEN)
+        gen = os.path.join(src, "tools", "sbom", "gen-sbom")
+        r = subprocess.run(
+            ["make", "sbom", "SBOM_DEP_LIBCURL=YES",
+             "SBOM_DEP_VERSIONS=libcurl=8.11.1", "SBOM_GEN=" + old_gen],
+            cwd=src, env=dict(env, REAL_GEN_SBOM=gen),
+            capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("no --dep-libcurl support", r.stdout)
+
+        # A --help that prints but exits non-zero still forwards versions.
+        r = subprocess.run(
+            ["make", "sbom", "SBOM_DEP_LIBZ=yes",
+             "SBOM_DEP_VERSIONS=libz=9.9.9", "SBOM_GEN=" + old_gen],
+            cwd=src, env=dict(env, REAL_GEN_SBOM=gen, HELP_STATUS="1"),
+            capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(os.path.join(src, "fixture-1.0.0.cdx.json"),
+                  encoding="utf-8") as f:
+            comps = {c["name"]: c for c in json.load(f)["components"]}
+        self.assertEqual(comps["zlib"]["version"], "9.9.9")
+
+        r = subprocess.run(["make", "sbom", "SBOM_DEP_VERSIONS=libcrul=8.11.1"],
+                           cwd=src, env=env, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("not a known wolfSSL dependency", r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

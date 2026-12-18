@@ -58,6 +58,9 @@ import sys
 import tempfile
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
+# gen-sbom's DEP_META keys; each has a --dep-KEY flag.
+DEP_KEYS = ("wolfssl", "wolfcrypt", "openssl", "libz", "libcurl",
+            "libwebsockets")
 
 _ABS_PATH_POSIX = re.compile(r'^/+[^\s*/,;)\]}=]')
 _ABS_PATH_WINDOWS_DRIVE = re.compile(r'^[A-Za-z]:[\\/]')
@@ -553,6 +556,11 @@ def main():
     ap.add_argument("--dep-libz", default="",
                     help="yes|no. Record zlib. Pass the product's real "
                          "build option; gen-sbom defaults to no.")
+    ap.add_argument("--dep-libcurl", default="",
+                    help="yes|no. Record libcurl (wolfMQTT's curl backend).")
+    ap.add_argument("--dep-libwebsockets", default="",
+                    help="yes|no. Record libwebsockets (wolfMQTT's WebSocket "
+                         "support).")
     ap.add_argument("--dep-version", action="append", default=[],
                     help="Dependency version, e.g. wolfssl=5.9.2 (repeatable).")
     ap.add_argument("--crypto-only", default="",
@@ -723,9 +731,23 @@ def main():
             cmd += ["--dep-openssl", args.dep_openssl]
         if args.dep_libz and gen_sbom_supports(args.python, gen_sbom, "--dep-libz"):
             cmd += ["--dep-libz", args.dep_libz]
+        for key, value in (("libcurl", args.dep_libcurl),
+                           ("libwebsockets", args.dep_libwebsockets)):
+            flag = "--dep-" + key
+            if not value:
+                continue
+            if gen_sbom_supports(args.python, gen_sbom, flag):
+                cmd += [flag, value]
+            elif value.strip().lower() == "yes":
+                print(f"NOTE: this gen-sbom has no {flag} support; the "
+                      "dependency will not be recorded.", file=sys.stderr)
         if args.dep_version and gen_sbom_supports(args.python, gen_sbom, "--dep-version"):
+            # Drop a version only for a dependency the generator predates.
             for dv in args.dep_version:
-                cmd += ["--dep-version", dv]
+                key = dv.split("=", 1)[0].strip()
+                if key not in DEP_KEYS or gen_sbom_supports(
+                        args.python, gen_sbom, "--dep-" + key):
+                    cmd += ["--dep-version", dv]
         if args.macro_prefix:
             if gen_sbom_supports(args.python, gen_sbom, "--macro-prefix"):
                 for prefix in args.macro_prefix:
