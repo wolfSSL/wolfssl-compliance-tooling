@@ -43,6 +43,8 @@
 #   SBOM_DEP_LIBZ       yes | no - record zlib. Pass the product's real
 #                       option. Default: unset, so gen-sbom keeps its own
 #                       default of no.
+#   SBOM_DEP_LIBCURL    yes | no - record libcurl.  Default: unset.
+#   SBOM_DEP_LIBWEBSOCKETS  yes | no - record libwebsockets.  Default: unset.
 #   SBOM_DEP_VERSIONS   Space-separated KEY=VERSION list, forwarded as
 #                       repeated --dep-version flags (for example
 #                       libz=1.3.1). Use this when the host has no
@@ -85,7 +87,7 @@
 #                       so the SBOM is byte-reproducible across toolchains.
 #                       Default: cc.
 #
-# The wolfSSL/OpenSSL dependency flags are feature-detected against gen-sbom
+# The dependency flags are feature-detected against gen-sbom
 # --help, so a product wired for them still produces a valid SBOM (with a NOTE)
 # against a gen-sbom that predates the flag.
 #
@@ -319,10 +321,36 @@ sbom:
 	        dep_args="$$dep_args --dep-libz $(SBOM_DEP_LIBZ)"; \
 	    fi; \
 	fi; \
-	if test -n "$(SBOM_DEP_VERSIONS)"; then \
+	if test -n "$(SBOM_DEP_LIBCURL)"; then \
 	    if $(PYTHON3) "$(SBOM_GEN)" --help 2>/dev/null \
-	        | $(GREP) -q -- '--dep-version'; then \
+	        | $(GREP) -q -- '--dep-libcurl'; then \
+	        dep_args="$$dep_args --dep-libcurl $(SBOM_DEP_LIBCURL)"; \
+	    else \
+	        case "$(SBOM_DEP_LIBCURL)" in [Yy][Ee][Ss]) \
+	        echo "NOTE: this gen-sbom has no --dep-libcurl support; libcurl will"; \
+	        echo "      not be listed as a dependency component.";; \
+	        esac; \
+	    fi; \
+	fi; \
+	if test -n "$(SBOM_DEP_LIBWEBSOCKETS)"; then \
+	    if $(PYTHON3) "$(SBOM_GEN)" --help 2>/dev/null \
+	        | $(GREP) -q -- '--dep-libwebsockets'; then \
+	        dep_args="$$dep_args --dep-libwebsockets $(SBOM_DEP_LIBWEBSOCKETS)"; \
+	    else \
+	        case "$(SBOM_DEP_LIBWEBSOCKETS)" in [Yy][Ee][Ss]) \
+	        echo "NOTE: this gen-sbom has no --dep-libwebsockets support;"; \
+	        echo "      libwebsockets will not be listed as a dependency component.";; \
+	        esac; \
+	    fi; \
+	fi; \
+	if test -n "$(SBOM_DEP_VERSIONS)"; then \
+	    gen_help=`$(PYTHON3) "$(SBOM_GEN)" --help 2>/dev/null || :`; \
+	    if echo "$$gen_help" | $(GREP) -q -- '--dep-version'; then \
 	        for dv in $(SBOM_DEP_VERSIONS); do \
+	            dk=`echo "$$dv" | sed 's/=.*//'`; \
+	            case "$$dk" in wolfssl|wolfcrypt|openssl|libz|libcurl|libwebsockets) \
+	                echo "$$gen_help" | $(GREP) -q -- "--dep-$$dk" || continue;; \
+	            esac; \
 	            dep_args="$$dep_args --dep-version $$dv"; \
 	        done; \
 	    fi; \

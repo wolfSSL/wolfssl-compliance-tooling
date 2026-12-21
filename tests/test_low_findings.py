@@ -4,6 +4,7 @@
 import importlib.util
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -219,10 +220,13 @@ here = os.path.dirname(os.path.abspath(__file__))
 if "--help" in sys.argv:
     with open(os.path.join(here, "help-calls"), "a") as f:
         f.write("x")
-    print("--document-namespace --component-type --dep-wolfssl --dep-version")
+    print("--document-namespace --component-type --dep-wolfssl --dep-version"
+          " --dep-libcurl")
     sys.exit(0)
 with open(os.path.join(here, "sde"), "w") as f:
     f.write(os.environ.get("SOURCE_DATE_EPOCH", ""))
+with open(os.path.join(here, "argv"), "w") as f:
+    f.write("\\n".join(sys.argv[1:]))
 """
 
 
@@ -246,6 +250,15 @@ def _commit(repo):
     _git(repo, "-c", "commit.gpgsign=false", "commit", "-q", "-m", "init",
          "--date", "@1600000000")
     return _git(repo, "log", "-1", "--format=%ct")
+
+
+class TestDepKeyParity(unittest.TestCase):
+    def test_frontend_dep_keys_match_dep_meta(self):
+        with open(os.path.join(SHARE, "sbom.am")) as f:
+            am = re.search(r'case "\$\$dk" in ([\w|]+)\)', f.read())
+        self.assertIsNotNone(am)
+        self.assertEqual(set(am.group(1).split("|")), set(gs.DEP_META))
+        self.assertEqual(set(drv.DEP_KEYS), set(gs.DEP_META))
 
 
 class TestDriverGenSbomCalls(unittest.TestCase):
@@ -274,7 +287,7 @@ class TestDriverGenSbomCalls(unittest.TestCase):
                                                "--dep-libz"))
         self.assertEqual(self._read("help-calls"), "x")
 
-    def _run_driver(self, root, env, pass_root=True, cwd=None):
+    def _run_driver(self, root, env, pass_root=True, cwd=None, extra=()):
         srcs = os.path.join(self.dir, "srcs.txt")
         with open(srcs, "w") as f:
             f.write(os.path.join(root, "a.c") + "\n")
@@ -292,7 +305,7 @@ class TestDriverGenSbomCalls(unittest.TestCase):
             [*cmd, "--gen-sbom", self.gen,
              "--license-file", license_file,
              "--dep-wolfssl", "yes", "--dep-version", "wolfssl=5.0.0",
-             "--component-type", "library",
+             "--component-type", "library", *extra,
              "--cdx-out", os.path.join(self.dir, "o.cdx.json"),
              "--spdx-out", os.path.join(self.dir, "o.spdx.json")],
             capture_output=True, text=True, env=env, cwd=cwd)
@@ -303,6 +316,27 @@ class TestDriverGenSbomCalls(unittest.TestCase):
         r = self._run_driver(root, dict(os.environ))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self._read("help-calls"), "x")
+
+    def test_unsupported_transport_dep_is_reported(self):
+        # The fake generator knows --dep-libcurl but not --dep-libwebsockets.
+        root = os.path.join(self.dir, "src")
+        os.mkdir(root)
+        r = self._run_driver(root, dict(os.environ),
+                             extra=("--dep-libcurl", "yes",
+                                    "--dep-libwebsockets", "YES",
+                                    "--dep-version", "libcurl=8.11.1",
+                                    "--dep-version", "libwebsockets=4.3.3",
+                                    "--dep-version", "libcrul=8.11.1"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        argv = self._read("argv").split("\n")
+        pairs = [argv[i:i + 2] for i in range(len(argv))]
+        self.assertIn(["--dep-libcurl", "yes"], pairs)
+        self.assertIn(["--dep-version", "libcurl=8.11.1"], pairs)
+        self.assertNotIn("--dep-libwebsockets", argv)
+        self.assertNotIn("libwebsockets=4.3.3", argv)
+        # A misspelled key still reaches the generator's unknown-key check.
+        self.assertIn(["--dep-version", "libcrul=8.11.1"], pairs)
+        self.assertIn("no --dep-libwebsockets support", r.stderr)
 
     def test_unset_value_uses_the_commit_time(self):
         _need_git(self)

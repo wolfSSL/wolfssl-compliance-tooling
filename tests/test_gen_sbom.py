@@ -12,8 +12,10 @@ parse_options_h, pkg-config) which are exercised end-to-end by the
 integration tests in .github/workflows/sbom.yml.
 """
 
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -943,9 +945,11 @@ class TestDepMetaShape(unittest.TestCase):
     def test_only_expected_deps_are_tracked(self):
         # wolfssl / wolfcrypt so downstream products (wolfBoot, wolfSSH, ...)
         # can declare the coat; openssl so the OpenSSL-compat products can
-        # declare it; libz is wolfSSL's own optional linked dep.
+        # declare it; libz is wolfSSL's own optional linked dep; libcurl and
+        # libwebsockets are wolfMQTT's optional transports.
         self.assertEqual(set(gs.DEP_META.keys()),
-                         {'wolfssl', 'wolfcrypt', 'openssl', 'libz'})
+                         {'wolfssl', 'wolfcrypt', 'openssl', 'libz',
+                          'libcurl', 'libwebsockets'})
 
     def test_wolfssl_dep_entry_describes_the_linked_artefact(self):
         wolfssl = gs.DEP_META['wolfssl']
@@ -998,6 +1002,118 @@ class TestDepMetaShape(unittest.TestCase):
             openssl['cpe']('3.5.0'),
             'cpe:2.3:a:openssl:openssl:3.5.0:*:*:*:*:*:*:*')
 
+    def test_libcurl_dep_entry_carries_both_nvd_cpes(self):
+        curl = gs.DEP_META['libcurl']
+        self.assertEqual(curl['pkgconfig'], 'libcurl')
+        self.assertEqual(curl['license'], 'curl')
+        # curl tags releases curl-X_Y_Z.
+        self.assertEqual(curl['purl']('8.11.1'),
+                         'pkg:github/curl/curl@curl-8_11_1')
+        self.assertEqual(curl['cpe']('8.11.1'),
+                         'cpe:2.3:a:haxx:curl:8.11.1:*:*:*:*:*:*:*')
+        self.assertEqual([c('8.11.1') for c in curl['cpe_aliases']],
+                         ['cpe:2.3:a:haxx:libcurl:8.11.1:*:*:*:*:*:*:*'])
+
+    def test_libwebsockets_dep_entry_has_purl_and_no_cpe(self):
+        lws = gs.DEP_META['libwebsockets']
+        self.assertEqual(lws['pkgconfig'], 'libwebsockets')
+        self.assertIsNone(lws.get('cpe'))
+        self.assertEqual(lws['purl']('4.3.3'),
+                         'pkg:github/warmcat/libwebsockets@v4.3.3')
+
+    def test_libcurl_alias_cpe_reaches_both_documents(self):
+        _, cdx = gs.cdx_dep_component(
+            'wolfmqtt', '1.21.0', 'libcurl', {'libcurl': '8.11.1'})
+        self.assertEqual(cdx['cpe'],
+                         'cpe:2.3:a:haxx:curl:8.11.1:*:*:*:*:*:*:*')
+        self.assertEqual(cdx['evidence'], {'identity': [{
+            'field': 'cpe',
+            'concludedValue': 'cpe:2.3:a:haxx:libcurl:8.11.1:*:*:*:*:*:*:*'}]})
+        _, spdx = gs.spdx_dep_package('libcurl', {'libcurl': '8.11.1'})
+        cpes = [r['referenceLocator'] for r in spdx['externalRefs']
+                if r['referenceType'] == 'cpe23Type']
+        self.assertEqual(cpes, [
+            'cpe:2.3:a:haxx:curl:8.11.1:*:*:*:*:*:*:*',
+            'cpe:2.3:a:haxx:libcurl:8.11.1:*:*:*:*:*:*:*'])
+
+    def test_libwebsockets_version_drops_the_build_hash(self):
+        # libwebsockets.pc appends whoami@hostname-<git describe> to X.Y.Z.
+        for raw in ('4.3.3-tobi@build-host-v4.3.3', '4.3.3-unknown'):
+            with self.subTest(raw=raw):
+                self.assertEqual(
+                    gs.dep_version('libwebsockets', {'libwebsockets': raw}),
+                    '4.3.3')
+        original = gs.pkgconfig_version
+        try:
+            gs.pkgconfig_version = lambda *_a, **_k: '4.3.3-tobi@host-v4.3.3'
+            _, cdx = gs.cdx_dep_component('wolfmqtt', '1.21.0',
+                                          'libwebsockets')
+        finally:
+            gs.pkgconfig_version = original
+        self.assertEqual(cdx['version'], '4.3.3')
+        self.assertEqual(cdx['purl'],
+                         'pkg:github/warmcat/libwebsockets@v4.3.3')
+        self.assertIsNone(
+            gs.dep_version('libwebsockets', {'libwebsockets': 'unknown'}))
+
+    def test_libwebsockets_version_drops_any_build_hash(self):
+        for raw in ('4.3.3', 'v4.3.3', '4.3.3-v4.3.3-12-g1a2b3c4',
+                    '4.3.3-1a2b3c4', '4.3.3-sai-147c12aa4',
+                    '4.3.3-John Smith@pc-01.corp-v4.3.3', '4.3.3-bob@-v4.3.3',
+                    # git describe of a parent repo (Buildroot, wolfMQTT).
+                    '4.3.3-2024.02.1-12-gabcdef0', '4.3.3-v1.21.0',
+                    '4.3.3-release-v4.3.6'):
+            with self.subTest(raw=raw):
+                self.assertEqual(gs.lws_release_version(raw), '4.3.3')
+        # The v4.3.6 tag still carries CMake version 4.3.5.
+        for raw in ('4.3.5-v4.3.6', '4.3.5-bob@pc-01-v4.3.6'):
+            self.assertEqual(gs.lws_release_version(raw), '4.3.6')
+        for raw in ('4.3.3-rc1', '4.3.3.1', '4.3', '4.1.0-v4.1.0-rc1',
+                    '4.1.0-bob@pc-v4.1.0-rc1-5-g1a2b3c4', '4.2.0-v4.2-rc1',
+                    '4.3.6-rc.1'):
+            with self.subTest(raw=raw):
+                self.assertIsNone(gs.lws_release_version(raw))
+
+    def test_libwebsockets_prerelease_from_pkg_config_is_reported(self):
+        original = gs.pkgconfig_version
+        err = io.StringIO()
+        try:
+            gs.pkgconfig_version = lambda *_a, **_k: '4.1.0-v4.1.0-rc1'
+            with contextlib.redirect_stderr(err):
+                self.assertIsNone(gs.dep_version('libwebsockets'))
+        finally:
+            gs.pkgconfig_version = original
+        self.assertIn("libwebsockets version is not a release",
+                      err.getvalue())
+        self.assertNotIn("4.1.0-v4.1.0-rc1", err.getvalue())
+
+    def test_libwebsockets_licence_follows_the_release(self):
+        for version, want in (('4.3.3', 'MIT'), ('3.2.1', 'NOASSERTION'),
+                              (None, 'NOASSERTION')):
+            with self.subTest(version=version):
+                over = {'libwebsockets': version}
+                _, spdx = gs.spdx_dep_package('libwebsockets', over)
+                self.assertEqual(spdx['licenseConcluded'], want)
+                self.assertEqual(spdx['licenseDeclared'], want)
+                _, cdx = gs.cdx_dep_component('wolfmqtt', '1.21.0',
+                                              'libwebsockets', over)
+                self.assertEqual(cdx['licenses'],
+                                 gs.cdx_license_block(want, None))
+
+    def test_person_suppliers_use_the_spdx_person_form(self):
+        _, curl = gs.spdx_dep_package('libcurl', {'libcurl': '8.11.1'})
+        self.assertEqual(curl['supplier'], 'Person: Daniel Stenberg')
+        _, zlib = gs.spdx_dep_package('libz', {'libz': '1.3.1'})
+        self.assertTrue(zlib['supplier'].startswith('Organization: '))
+
+    def test_libwebsockets_emits_no_cpe_or_evidence(self):
+        _, cdx = gs.cdx_dep_component(
+            'wolfmqtt', '1.21.0', 'libwebsockets', {'libwebsockets': '4.3.3'})
+        self.assertNotIn('cpe', cdx)
+        self.assertNotIn('evidence', cdx)
+        self.assertEqual(cdx['purl'],
+                         'pkg:github/warmcat/libwebsockets@v4.3.3')
+
     def test_identifier_version_strips_plus_build_metadata(self):
         self.assertEqual(gs.identifier_version('3.5.4'), '3.5.4')
         self.assertEqual(
@@ -1024,12 +1140,13 @@ class TestDepMetaShape(unittest.TestCase):
             with self.subTest(dep=key):
                 purl = meta['purl'](dirty)
                 self.assertNotIn('+', purl, purl)
-                self.assertIn('1.2.3', purl)
-                if not meta.get('cpe'):
-                    continue
-                cpe = meta['cpe'](dirty)
-                self.assertNotIn('+', cpe, cpe)
-                self.assertIn(':1.2.3:', cpe)
+                self.assertRegex(purl, r'1[._]2[._]3')
+                cpes = [c(dirty) for c in meta.get('cpe_aliases', ())]
+                if meta.get('cpe'):
+                    cpes.append(meta['cpe'](dirty))
+                for cpe in cpes:
+                    self.assertNotIn('+', cpe, cpe)
+                    self.assertIn(':1.2.3:', cpe)
 
     def test_openssl_dep_cpe_and_purl_drop_build_metadata(self):
         # wolfProvider patches OpenSSL BUILD_METADATA, so openssl version
@@ -1064,18 +1181,31 @@ class TestDepMetaShape(unittest.TestCase):
         # PURL serves OSV / Trivy / Dependency-Track. CPE serves NVD.
         # wolfcrypt is the exception: matching rides on the parent
         # wolfssl CPE, so a nested wolfcrypt CPE is omitted on purpose.
+        # libwebsockets has no CPE in the NVD dictionary.
         for key, meta in gs.DEP_META.items():
             with self.subTest(dep=key):
                 purl = meta['purl']('1.2.3')
                 self.assertTrue(purl.startswith('pkg:'), purl)
-                self.assertIn('1.2.3', purl)
-                if key == 'wolfcrypt':
+                self.assertRegex(purl, r'1[._]2[._]3')
+                if key in ('wolfcrypt', 'libwebsockets'):
                     self.assertIsNone(meta.get('cpe'))
                     continue
-                cpe = meta['cpe']('1.2.3')
-                self.assertTrue(cpe.startswith('cpe:2.3:a:'), cpe)
-                self.assertEqual(len(cpe.split(':')), 13, cpe)
-                self.assertIn(':1.2.3:', cpe)
+                cpes = [meta['cpe']('1.2.3')]
+                cpes += [c('1.2.3') for c in meta.get('cpe_aliases', ())]
+                for cpe in cpes:
+                    self.assertTrue(cpe.startswith('cpe:2.3:a:'), cpe)
+                    self.assertEqual(len(cpe.split(':')), 13, cpe)
+                    self.assertIn(':1.2.3:', cpe)
+
+    def test_validator_cpe_optional_set_matches_dep_meta(self):
+        path = pathlib.Path(__file__).resolve().parent.parent / 'share' \
+            / 'validate_sbom.py'
+        spec = importlib.util.spec_from_file_location('validate_sbom', path)
+        validator = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(validator)
+        self.assertEqual(
+            validator._CPE_OPTIONAL_DEPS,
+            {m['name'] for m in gs.DEP_META.values() if not m.get('cpe')})
 
     def test_dep_purls_use_canonical_lowercase_namespace_and_name(self):
         # purl-spec: the namespace and the name of the `github` type are not
@@ -1167,6 +1297,8 @@ class TestEnabledDepsCli(unittest.TestCase):
         self.assertIn('--dep-wolfssl', result.stdout)
         self.assertIn('--dep-wolfcrypt', result.stdout)
         self.assertIn('--dep-openssl', result.stdout)
+        self.assertIn('--dep-libcurl', result.stdout)
+        self.assertIn('--dep-libwebsockets', result.stdout)
 
     def test_crypto_only_flag_is_accepted_and_constrained(self):
         # The driver feature-detects this flag out of --help, so the help
@@ -1608,6 +1740,20 @@ class TestDepVersionOverride(unittest.TestCase):
             'libz=1.3.1', 'openssl=3.5.0',
         ])
         self.assertEqual(out, {'libz': '1.3.1', 'openssl': '3.5.0'})
+
+    def test_parse_overrides_cuts_to_the_release(self):
+        # The cut runs before the identity digest, so the builder's name
+        # in a libwebsockets version cannot change the serial.
+        out = gs._parse_dep_version_overrides(
+            ['libwebsockets=4.3.3-alice@hostA-v4.3.3'])
+        self.assertEqual(out, {'libwebsockets': '4.3.3'})
+        self.assertEqual(
+            gs._parse_dep_version_overrides(['libwebsockets=v4.3.3']),
+            {'libwebsockets': '4.3.3'})
+        for bad in ('libwebsockets=4.3.3-rc1', 'libwebsockets=4.3.3.1',
+                    'libwebsockets=4.3'):
+            with self.subTest(bad=bad), self.assertRaises(SystemExit):
+                gs._parse_dep_version_overrides([bad])
 
 
 class TestResolveDepVersionsSingleShot(unittest.TestCase):
@@ -3599,10 +3745,10 @@ class TestWolfbootCoatContract(unittest.TestCase):
         self.assertEqual([c['name'] for c in doc['components']], ['wolfcrypt'])
         self.assertNotIn('cpe', doc['components'][0])
 
-    def test_tool_version_is_1_11(self):
+    def test_tool_version_is_1_12(self):
         doc = gs.generate_cdx(**self.BASE_KW)
         tools = doc['metadata']['tools']['components']
-        self.assertEqual(tools[0]['version'], '1.11')
+        self.assertEqual(tools[0]['version'], '1.12')
 
 
 if __name__ == '__main__':

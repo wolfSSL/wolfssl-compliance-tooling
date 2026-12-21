@@ -31,9 +31,10 @@ one from each axis:
   `--options-h PATH` (a pre-expanded flat `#define` header, used verbatim),
   `--user-settings PATH` (captured by the generator itself), or
   `--source-only` (Kconfig-driven builds with no macro set).
-- **Dependency** (linkers/bindings only): `--dep-wolfssl`, `--dep-openssl`,
-  `--dep-version` — passed through only when the generator advertises support
-  for them (feature-detected against `gen-sbom --help`).
+- **Dependency** (linkers/bindings only): `--dep-wolfssl`, `--dep-wolfcrypt`,
+  `--dep-openssl`, `--dep-libz`, `--dep-libcurl`, `--dep-libwebsockets`,
+  `--dep-version` — passed through only when the generator advertises
+  support for them (feature-detected against `gen-sbom --help`).
 
 `share/sbom-driver` (with `sbom-drivere actual engine, and a thin
 shell wrapper for portability) captures macros using the **host** compiler,

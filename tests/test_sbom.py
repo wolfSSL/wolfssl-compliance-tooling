@@ -499,6 +499,23 @@ def unit_tests():
                               "--require-dep-version", "wolfssl", spdx_ok],
                              stdout=subprocess.DEVNULL)
         check(rc == 0, "validator accepts a real SPDX dependency version")
+        lws = os.path.join(d, "lws.cdx.json")
+        with open(lws, "w") as f:
+            json.dump({
+                "bomFormat": "CycloneDX", "specVersion": "1.6",
+                "metadata": {"component": {"name": "wolfmqtt",
+                                           "version": "1.21.0",
+                                           "properties": [{"a": "b"}]}},
+                "components": [{
+                    "name": "libwebsockets", "version": "4.3.3",
+                    "purl": "pkg:github/warmcat/libwebsockets@v4.3.3",
+                }],
+            }, f)
+        rc = subprocess.call([sys.executable, VALIDATE,
+                              "--require-dep-version", "libwebsockets", lws],
+                             stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+        check(rc == 0, "validator accepts libwebsockets with a PURL only")
 
     print("[unit] user-settings contract")
     driver_py = os.path.join(SHARE, "sbom-driver.py")

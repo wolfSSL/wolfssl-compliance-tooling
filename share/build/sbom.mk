@@ -93,6 +93,8 @@
 #                         (PURL; matching uses the wolfssl CPE).
 #   SBOM_DEP_OPENSSL      yes/no - record OpenSSL as a dependency.
 #   SBOM_DEP_LIBZ         yes/no - record zlib. Pass the product's real option.
+#   SBOM_DEP_LIBCURL      yes/no - record libcurl as a dependency.
+#   SBOM_DEP_LIBWEBSOCKETS  yes/no - record libwebsockets as a dependency.
 #   SBOM_DOCUMENT_NAMESPACE  SPDX documentNamespace override.
 #   SBOM_CRYPTO_ONLY      auto/yes/no - whether only the wolfCrypt subset of
 #                         the wolfSSL release is compiled in. Default auto:
@@ -241,6 +243,8 @@ $(SBOM_TAB)@set -e; \
         $(if $($(2)DEP_WOLFCRYPT),--dep-wolfcrypt "$($(2)DEP_WOLFCRYPT)") \
         $(if $($(2)DEP_OPENSSL),--dep-openssl "$($(2)DEP_OPENSSL)") \
         $(if $($(2)DEP_LIBZ),--dep-libz "$($(2)DEP_LIBZ)") \
+        $(if $($(2)DEP_LIBCURL),--dep-libcurl "$($(2)DEP_LIBCURL)") \
+        $(if $($(2)DEP_LIBWEBSOCKETS),--dep-libwebsockets "$($(2)DEP_LIBWEBSOCKETS)") \
         $(if $($(2)DOCUMENT_NAMESPACE),--document-namespace "$($(2)DOCUMENT_NAMESPACE)") \
         $(if $($(2)CRYPTO_ONLY),--crypto-only "$($(2)CRYPTO_ONLY)") \
         $(foreach p,$($(2)MACRO_PREFIX),--macro-prefix "$(p)") \

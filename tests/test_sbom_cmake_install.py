@@ -284,7 +284,27 @@ wolfssl_compliance_tooling_add_sbom(
         # guard would emit a bare --dep-wolfssl.
         self.assertNotIn("--dep-wolfssl", text)
         self.assertNotIn("--dep-openssl", text)
+        self.assertNotIn("--dep-libcurl", text)
+        self.assertNotIn("--dep-libwebsockets", text)
         self.assertNotIn("--crypto-only", text)
+
+    def test_transport_dependencies_reach_the_driver(self):
+        build = self._configure(f"""
+cmake_minimum_required(VERSION 3.16)
+project(sbomtest NONE)
+include("{BUILD / "sbom.cmake"}")
+wolfssl_compliance_tooling_add_sbom(
+    NAME demo
+    VERSION 1.2.3
+    LIB ${{CMAKE_CURRENT_BINARY_DIR}}/libdemo.a
+    OPTIONS_H ${{CMAKE_CURRENT_SOURCE_DIR}}/opts.h
+    LICENSE ${{CMAKE_CURRENT_SOURCE_DIR}}/LICENSE
+    DEP_LIBCURL yes
+    DEP_LIBWEBSOCKETS no)
+""")
+        text = self._build_text(build)
+        self.assertIn("--dep-libcurl yes", text)
+        self.assertIn("--dep-libwebsockets no", text)
 
     def test_targets_with_lib_fails_at_configure(self):
         for n, (targets, lib, error) in enumerate((
