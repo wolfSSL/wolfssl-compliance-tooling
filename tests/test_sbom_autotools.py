@@ -48,9 +48,12 @@ gen, argv = os.environ["REAL_GEN_SBOM"], sys.argv[1:]
 if "--help" in argv:
     out = subprocess.run([sys.executable, gen, "--help"], text=True,
                          capture_output=True).stdout
-    print(out.replace("--dep-libcurl", "").replace("--dep-libwebsockets", ""))
+    for flag in ("--dep-libcurl", "--dep-libwebsockets", "--trust-pkg-config"):
+        out = out.replace(flag, "")
+    print(out)
     sys.exit(int(os.environ.get("HELP_STATUS", "0")))
-if any("libcurl" in a or "libwebsockets" in a for a in argv):
+if any(f in a for a in argv
+       for f in ("libcurl", "libwebsockets", "--trust-pkg-config")):
     sys.exit("old gen-sbom: unknown argument")
 sys.exit(subprocess.run([sys.executable, gen, *argv]).returncode)
 """
@@ -100,6 +103,7 @@ class TestSbomAmHashesInstalledLibrary(unittest.TestCase):
 
         env = dict(os.environ, SOURCE_DATE_EPOCH="1700000000",
                    LIBTOOLIZE=os.path.basename(_libtoolize()))
+        env.pop("PKG_CONFIG", None)
         self._run(["autoreconf", "-fi"], src, env)
         self._run(["./configure", "--prefix=/usr/local"], src, env)
         self._run(["make"], src, env)
@@ -163,6 +167,72 @@ class TestSbomAmHashesInstalledLibrary(unittest.TestCase):
                                    capture_output=True, text=True)
                 self.assertNotEqual(r.returncode, 0)
                 self.assertIn(error, r.stdout + r.stderr)
+
+    def test_pkg_config_is_trusted_per_key(self):
+        src, env = self._configure_fixture()
+        bin_dir = os.path.join(self.tmp, "bin")
+        os.mkdir(bin_dir)
+        stub = os.path.join(bin_dir, "pkg-config")
+        with open(stub, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\necho 1.3.1\n")
+        os.chmod(stub, 0o755)
+        env = dict(env, PATH=bin_dir + os.pathsep + env["PATH"])
+        kept, withheld = ("1.3.1", "pkg-config"), (None, "unresolved")
+        for args, want in (
+                ([], {"wolfssl": withheld, "zlib": withheld}),
+                (["SBOM_TRUST_PKG_CONFIG=libz"],
+                 {"wolfssl": withheld, "zlib": kept}),
+                (["SBOM_TRUST_PKG_CONFIG=wolfssl libz"],
+                 {"wolfssl": kept, "zlib": kept})):
+            with self.subTest(args=args):
+                self._run(["make", "sbom", "SBOM_DEP_WOLFSSL=yes",
+                           "SBOM_DEP_LIBZ=yes", *args], src, env)
+                with open(os.path.join(src, "fixture-1.0.0.cdx.json"),
+                          encoding="utf-8") as f:
+                    comps = {c["name"]: c for c in
+                             json.load(f)["components"]}
+                got = {}
+                for name in want:
+                    props = {p["name"]: p["value"]
+                             for p in comps[name]["properties"]}
+                    got[name] = (comps[name].get("version"),
+                                 props["wolfssl:sbom:dep-version-source"])
+                self.assertEqual(got, want)
+
+        # Configure's PKG_CONFIG, not the one on PATH, answers.
+        cross = os.path.join(bin_dir, "cross-pkg-config")
+        with open(cross, "w", encoding="utf-8") as f:
+            f.write("#!/bin/sh\necho 2.0.0\n")
+        os.chmod(cross, 0o755)
+        self._run(["make", "sbom", "SBOM_DEP_LIBZ=yes",
+                   "SBOM_TRUST_PKG_CONFIG=libz", "PKG_CONFIG=" + cross],
+                  src, env)
+        with open(os.path.join(src, "fixture-1.0.0.cdx.json"),
+                  encoding="utf-8") as f:
+            comps = {c["name"]: c for c in json.load(f)["components"]}
+        self.assertEqual(comps["zlib"]["version"], "2.0.0")
+
+        # gen-sbom 1.12 would record the untrusted wolfssl version too.
+        old_gen = os.path.join(self.tmp, "old-gen")
+        with open(old_gen, "w", encoding="utf-8") as f:
+            f.write(OLD_GEN)
+        env = dict(env, REAL_GEN_SBOM=os.path.join(src, "tools", "sbom",
+                                                   "gen-sbom"))
+        base = ["make", "sbom", "SBOM_DEP_WOLFSSL=yes", "SBOM_DEP_LIBZ=yes",
+                "SBOM_GEN=" + old_gen]
+        r = subprocess.run([*base, "SBOM_TRUST_PKG_CONFIG=libz"], cwd=src,
+                           env=env, capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("ERROR: this gen-sbom has no --trust-pkg-config",
+                      r.stdout)
+        # A blank trust list is no list; a padded yes still warns.
+        r = subprocess.run([*base, "SBOM_TRUST_PKG_CONFIG=$(EMPTY) $(EMPTY)",
+                            "SBOM_DEP_WOLFSSL=no",
+                            "SBOM_DEP_LIBZ=$(EMPTY)  yes"], cwd=src, env=env,
+                           capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("WARNING: this gen-sbom has no --trust-pkg-config",
+                      r.stdout)
 
     def test_transport_dependencies_are_recorded(self):
         src, env = self._configure_fixture()

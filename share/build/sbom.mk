@@ -101,13 +101,18 @@
 #                         read WOLFCRYPT_ONLY out of the captured macros,
 #                         which needs SBOM_SETTINGS_H to be set.
 #   SBOM_WOLFSSL_VERSION  Explicit wolfSSL version for --dep-version. When
-#                         unset and SBOM_DEP_WOLFSSL=yes, falls back to
-#                         $(WOLFSSL_DIR)/wolfssl/version.h
-#                         (LIBWOLFSSL_VERSION_STRING), matching sbom.am.
+#                         unset and SBOM_DEP_WOLFSSL=yes, read from
+#                         $(WOLFSSL_DIR)/wolfssl/version.h, else its
+#                         configure.ac; fails if WOLFSSL_DIR has neither,
+#                         matching sbom.am.
 #                         Also used as the wolfcrypt version when
 #                         SBOM_DEP_WOLFCRYPT=yes and no wolfcrypt= override
 #                         is in SBOM_DEP_VERSION.
 #   SBOM_DEP_VERSION      Extra --dep-version KEY=VER tokens (space-separated).
+#   SBOM_TRUST_PKG_CONFIG Dependency keys (space-separated, e.g. libz) whose
+#                         pkg-config version is recorded. Default none: the
+#                         host's copy is often not the one a cross build
+#                         linked. gen-sbom runs $(PKG_CONFIG) when set.
 #   HOSTCC                Host C compiler for macro capture. Default: cc.
 #   CRA_PYTHON            Python interpreter. Default: python3.
 #
@@ -162,6 +167,11 @@ wolfssl_compliance_tooling_stage = $(CURDIR)/.$(subst /,_.,$(subst _,__,$(1)))-w
 # Non-empty when the rule with variable prefix $(1) captures CFLAGS.
 wolfssl_compliance_tooling_cflags_mode = $(or $(strip $($(1)CFLAGS)),$(if $(or $($(1)OPTIONS_H),$($(1)USER_SETTINGS),$(filter 1,$($(1)SOURCE_ONLY))),,1))
 
+# NAME='value' for a non-empty variable $(1), quoted for the shell.
+wolfssl_compliance_tooling_env = $(if $($(1)),$(1)='$(subst ','\'',$($(1)))')
+
+# A wolfssl= entry in DEP_VERSION skips the WOLFSSL_DIR lookup for wolfcrypt
+# too, since gen-sbom gives wolfcrypt that wolfssl version.
 define wolfssl_compliance_tooling_sbom_rule
 .PHONY: $(1)
 $(1): $($(2)PREREQS)
@@ -181,38 +191,59 @@ $(SBOM_TAB)@set -e; \
     fi; \
     $(if $(call wolfssl_compliance_tooling_cflags_mode,$(2)),printf '%s\n' $$($(2)CFLAGS) > "$(call wolfssl_compliance_tooling_stage,$(1),cflags)";) \
     dep_ver=""; \
+    has_wolfssl=""; \
+    has_wolfcrypt=""; \
     if [ -n "$($(2)DEP_VERSION)" ]; then \
         for dv in $($(2)DEP_VERSION); do \
             dep_ver="$$$$dep_ver --dep-version $$$$dv"; \
+            case "$$$$dv" in \
+                wolfssl=) has_wolfssl="" ;; \
+                wolfssl=?*) has_wolfssl=1 ;; \
+                wolfcrypt=) has_wolfcrypt="" ;; \
+                wolfcrypt=?*) has_wolfcrypt=1 ;; \
+            esac; \
         done; \
     fi; \
+    wv="$($(2)WOLFSSL_VERSION)"; \
+    want_wolfssl=""; \
+    want_wolfcrypt=""; \
     if [ "$($(2)DEP_WOLFSSL)" = "yes" ] || [ "$($(2)DEP_WOLFSSL)" = "1" ]; then \
-        wv="$($(2)WOLFSSL_VERSION)"; \
-        if [ -z "$$$$wv" ] && [ -n "$(WOLFSSL_DIR)" ] && \
-            [ -f "$(WOLFSSL_DIR)/wolfssl/version.h" ]; then \
+        want_wolfssl=1; \
+    fi; \
+    if [ "$($(2)DEP_WOLFCRYPT)" = "yes" ] || [ "$($(2)DEP_WOLFCRYPT)" = "1" ]; then \
+        want_wolfcrypt=1; \
+    fi; \
+    if [ -z "$$$$wv" ] && [ -n "$$$$has_wolfssl" ]; then \
+        want_wolfssl=""; \
+        want_wolfcrypt=""; \
+    fi; \
+    if [ -n "$$$$has_wolfcrypt" ]; then \
+        want_wolfcrypt=""; \
+    fi; \
+    if [ -n "$$$$want_wolfssl$$$$want_wolfcrypt" ] && [ -z "$$$$wv" ] && \
+        [ -n "$(WOLFSSL_DIR)" ]; then \
+        if [ -f "$(WOLFSSL_DIR)/wolfssl/version.h" ]; then \
             wv=`sed -n 's/.*LIBWOLFSSL_VERSION_STRING[[:space:]]*"\([^"]*\)".*/\1/p' \
                 "$(WOLFSSL_DIR)/wolfssl/version.h" | head -1`; \
         fi; \
-        if [ -n "$$$$wv" ]; then \
-            dep_ver="$$$$dep_ver --dep-version wolfssl=$$$$wv"; \
+        if [ -z "$$$$wv" ] && [ -f "$(WOLFSSL_DIR)/configure.ac" ]; then \
+            wv=`sed -n 's/^AC_INIT(\[[^]]*\],\[\([^]]*\)\].*/\1/p' \
+                "$(WOLFSSL_DIR)/configure.ac" | head -1`; \
+        fi; \
+        if [ -z "$$$$wv" ]; then \
+            echo "ERROR: cannot read the wolfSSL version from" >&2; \
+            echo "       $(WOLFSSL_DIR): no wolfssl/version.h or configure.ac." >&2; \
+            echo "       Set $(2)WOLFSSL_VERSION=X.Y.Z or fix WOLFSSL_DIR." >&2; \
+            exit 1; \
         fi; \
     fi; \
-    if [ "$($(2)DEP_WOLFCRYPT)" = "yes" ] || [ "$($(2)DEP_WOLFCRYPT)" = "1" ]; then \
-        case " $$$$dep_ver " in \
-            *" --dep-version wolfcrypt="*) ;; \
-            *) \
-                cv="$($(2)WOLFSSL_VERSION)"; \
-                if [ -z "$$$$cv" ] && [ -n "$(WOLFSSL_DIR)" ] && \
-                    [ -f "$(WOLFSSL_DIR)/wolfssl/version.h" ]; then \
-                    cv=`sed -n 's/.*LIBWOLFSSL_VERSION_STRING[[:space:]]*"\([^"]*\)".*/\1/p' \
-                        "$(WOLFSSL_DIR)/wolfssl/version.h" | head -1`; \
-                fi; \
-                if [ -n "$$$$cv" ]; then \
-                    dep_ver="$$$$dep_ver --dep-version wolfcrypt=$$$$cv"; \
-                fi; \
-                ;; \
-        esac; \
+    if [ -n "$$$$wv" ] && [ -n "$$$$want_wolfssl" ]; then \
+        dep_ver="$$$$dep_ver --dep-version wolfssl=$$$$wv"; \
     fi; \
+    if [ -n "$$$$wv" ] && [ -n "$$$$want_wolfcrypt" ]; then \
+        dep_ver="$$$$dep_ver --dep-version wolfcrypt=$$$$wv"; \
+    fi; \
+    $$(if $$(strip $$($(2)TRUST_PKG_CONFIG)),$$(foreach v,PKG_CONFIG PKG_CONFIG_PATH PKG_CONFIG_LIBDIR,$$(call wolfssl_compliance_tooling_env,$$(v)))) \
     CRA_PYTHON="$(CRA_PYTHON)" HOSTCC="$(or $($(2)HOSTCC),$(HOSTCC))" \
     "$(or $($(2)DRIVER),$(SBOM_DRIVER))" \
         --name "$($(2)NAME)" \
@@ -248,6 +279,7 @@ $(SBOM_TAB)@set -e; \
         $(if $($(2)DOCUMENT_NAMESPACE),--document-namespace "$($(2)DOCUMENT_NAMESPACE)") \
         $(if $($(2)CRYPTO_ONLY),--crypto-only "$($(2)CRYPTO_ONLY)") \
         $(foreach p,$($(2)MACRO_PREFIX),--macro-prefix "$(p)") \
+        $(foreach k,$($(2)TRUST_PKG_CONFIG),--trust-pkg-config "$(k)") \
         $$$$dep_ver \
         $(if $(or $($(2)GEN),$(GEN_SBOM)),--gen-sbom "$(or $($(2)GEN),$(GEN_SBOM))") \
         $(if $($(2)CDX_OUT),--cdx-out "$($(2)CDX_OUT)") \

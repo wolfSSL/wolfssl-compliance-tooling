@@ -2,6 +2,7 @@
 """CMake install-sbom / uninstall-sbom and build-time SOURCE_DATE_EPOCH."""
 
 import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -236,7 +237,7 @@ class HelperConfigureTests(unittest.TestCase):
         self.addCleanup(self.tmp.cleanup)
         self.dir = Path(self.tmp.name)
 
-    def _configure(self, body):
+    def _configure(self, body, *defs, env=None):
         src = self.dir / "src"
         src.mkdir()
         (src / "CMakeLists.txt").write_text(body)
@@ -245,7 +246,8 @@ class HelperConfigureTests(unittest.TestCase):
         build = self.dir / "build"
         result = run([
             CMAKE, "-S", str(src), "-B", str(build), "-G", "Unix Makefiles",
-        ])
+            *defs,
+        ], env=env)
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         return build
 
@@ -287,6 +289,57 @@ wolfssl_compliance_tooling_add_sbom(
         self.assertNotIn("--dep-libcurl", text)
         self.assertNotIn("--dep-libwebsockets", text)
         self.assertNotIn("--crypto-only", text)
+
+    def test_pkg_check_modules_version_from_cmake_prefix_path(self):
+        # pkg_check_modules() finds the SDK copy through CMAKE_PREFIX_PATH
+        # only; the SBOM must record that version, not the host's.
+        if not shutil.which("pkg-config"):
+            self.skipTest("pkg-config is not installed")
+        pc = ("prefix=/x\nName: libcurl\nDescription: t\n"
+              "Version: {}\nLibs: -lcurl\n")
+        host = self.dir / "host-pc"
+        host.mkdir()
+        (host / "libcurl.pc").write_text(pc.format("7.1.0"))
+        sdk = self.dir / "sdk"
+        (sdk / "lib" / "pkgconfig").mkdir(parents=True)
+        (sdk / "lib" / "pkgconfig" / "libcurl.pc").write_text(
+            pc.format("8.1.0"))
+        src = self.dir / "src"
+        src.mkdir()
+        (src / "x.c").write_text("int x(void) { return 1; }\n")
+        (src / "LICENSE").write_text("demo\n")
+        (src / "CMakeLists.txt").write_text(f"""
+cmake_minimum_required(VERSION 3.16)
+project(sbomtest C)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(PC_CURL REQUIRED libcurl)
+add_library(x STATIC x.c)
+include("{BUILD / "sbom.cmake"}")
+wolfssl_compliance_tooling_add_sbom(
+    NAME t
+    VERSION 1
+    TARGETS x
+    SOURCE_ONLY
+    ROOT ${{CMAKE_CURRENT_SOURCE_DIR}}
+    LICENSE ${{CMAKE_CURRENT_SOURCE_DIR}}/LICENSE
+    DEP_LIBCURL yes
+    DEP_VERSION libcurl=${{PC_CURL_VERSION}})
+""")
+        env = dict(os.environ, PKG_CONFIG_LIBDIR=str(host))
+        env.pop("PKG_CONFIG", None)
+        env.pop("PKG_CONFIG_PATH", None)
+        build = self.dir / "build"
+        configured = run([
+            CMAKE, "-S", str(src), "-B", str(build), "-G", "Unix Makefiles",
+            f"-DCMAKE_PREFIX_PATH={sdk}",
+        ], env=env)
+        self.assertEqual(configured.returncode, 0,
+                         configured.stderr + configured.stdout)
+        built = run([CMAKE, "--build", str(build), "--target", "sbom"],
+                    env=env)
+        self.assertEqual(built.returncode, 0, built.stderr + built.stdout)
+        cdx = json.loads((build / "t-1.cdx.json").read_text())
+        self.assertEqual(cdx["components"][0]["version"], "8.1.0")
 
     def test_transport_dependencies_reach_the_driver(self):
         build = self._configure(f"""
