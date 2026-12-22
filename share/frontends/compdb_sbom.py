@@ -54,8 +54,12 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DRIVER = os.path.join(os.path.dirname(SCRIPT_DIR), "sbom-driver")
 sys.path.insert(0, SCRIPT_DIR)
 from config_scan import (  # noqa: E402
-    DEFAULT_SETTINGS_HEADERS, ScanError, dep_on, dump_on, flag_on,
-    is_system_include, macro_on, preprocess, read_text, settings_header_ok)
+    DEFAULT_SETTINGS_HEADERS, dep_on, dump_on, flag_on, is_system_include,
+    macro_on, preprocess, read_text, settings_header_ok)
+# Aliased: the --included-sources branch imports a same-named exception
+# from included_sources, and a local import would shadow this one for the
+# whole of main().
+from config_scan import ScanError as ConfigScanError  # noqa: E402
 
 # The compile-command options that decide a build's configuration.
 _CFG_OPTS = ('-I', '-isystem', '-include', '-imacros', '-D', '-U')
@@ -144,13 +148,12 @@ def option_pairs(tokens):
 
 def scan_entries(picked, args, root, detect):
     """Walk the selected compile commands and return
-    (settings_header_or_None, include_dirs, config_tokens).
+    (settings_header_or_None, include_dirs).
 
     include_dirs are the -I/-isystem directories in the order the commands
     list them, system directories dropped and duplicates kept out, so the
     driver's capture resolves a settings header's own #includes the same
-    way the build did. config_tokens are the -D/-U tokens in order; a
-    later -U cancels an earlier -D of the same name.
+    way the build did.
 
     With detect, a settings header is looked for in the forced
     -include/-imacros headers first, then in the include directories of
@@ -163,7 +166,7 @@ def scan_entries(picked, args, root, detect):
     names = set(args.settings_header)
     hints = [args.name.upper()]
     hints += [m.upper() for m in args.tls_macro + args.backend_macro]
-    inc_dirs, cc_defs = [], []
+    inc_dirs = []
     seen = set()
     settings = None
     for _fpath, entry in picked:
@@ -172,9 +175,7 @@ def scan_entries(picked, args, root, detect):
         for opt, arg in option_pairs(entry_tokens(entry)):
             if arg is None:
                 continue
-            if opt in ('-D', '-U'):
-                cc_defs.append(opt + arg)
-            elif opt in ('-I', '-isystem'):
+            if opt in ('-I', '-isystem'):
                 inc = arg if os.path.isabs(arg) else os.path.join(directory, arg)
                 inc = os.path.abspath(inc)
                 entry_includes.append(inc)
@@ -201,7 +202,7 @@ def scan_entries(picked, args, root, detect):
                         break
                 if settings:
                     break
-    return settings, inc_dirs, cc_defs
+    return settings, inc_dirs
 
 
 def main():
@@ -372,7 +373,8 @@ def main():
     included = []
     if args.included_sources:
         sys.path.insert(0, SCRIPT_DIR)
-        from included_sources import ScanError, included_sources
+        from included_sources import (  # noqa: E402
+            ScanError as IncludedScanError, included_sources)
         try:
             scan_root = root_abs or os.path.commonpath(
                 [os.path.dirname(s) for s in srcs])
@@ -395,7 +397,7 @@ def main():
                 found = included_sources(
                     tokens, entry.get('directory', os.getcwd()), fpath,
                     scan_root, SRC_EXTS)
-            except ScanError as e:
+            except IncludedScanError as e:
                 sys.exit(f"ERROR: {e}")
             for path in found:
                 if (not os.path.isfile(path) or file_id(path) in known
@@ -415,15 +417,22 @@ def main():
     defines = sorted(tok for tok, _src in defined.values())
 
     # Settings-header detection and the dependency inference read the same
-    # scan: the include directories and the -D/-U tokens of the selected
-    # commands. --options-h replaces the -D capture, so it short-circuits
-    # both.
+    # scan: the include directories of the selected commands. A caller-named
+    # --settings-h stays the configuration even when detection is on. The
+    # inference reads the merged -D tokens the driver records, not a flat
+    # -D/-U stream: independent translation units are not one ordered
+    # command, so a -U in one file must not cancel a -D in another the way
+    # the database happens to order them. --options-h replaces the -D
+    # capture, so it short-circuits both.
     settings = args.settings_h
-    cap_includes, cc_defs = [], []
+    cap_includes = []
     if not args.options_h:
         detect = bool(args.auto_settings) and not args.settings_h
-        settings, cap_includes, cc_defs = scan_entries(
+        detected, cap_includes = scan_entries(
             picked, args, args.root or os.getcwd(), detect)
+        if settings is None:
+            settings = detected
+    cap_defs = ['-D' + d for d in defines]
 
     dep_wolfssl = args.dep_wolfssl
     if infer:
@@ -443,14 +452,14 @@ def main():
                     incs.append(os.path.abspath(args.root))
                 hostcc = args.hostcc or os.environ.get('HOSTCC') or 'cc'
                 try:
-                    dump = preprocess(hostcc, incs, cc_defs, settings)
-                except ScanError as e:
+                    dump = preprocess(hostcc, incs, cap_defs, settings)
+                except ConfigScanError as e:
                     sys.exit(f"ERROR: {e}")
                 tls = any(dump_on(dump, m) for m in args.tls_macro)
                 backend = any(dump_on(dump, m) for m in args.backend_macro)
             else:
-                tls = any(flag_on(cc_defs, m) for m in args.tls_macro)
-                backend = any(flag_on(cc_defs, m)
+                tls = any(flag_on(cap_defs, m) for m in args.tls_macro)
+                backend = any(flag_on(cap_defs, m)
                               for m in args.backend_macro)
             dep_wolfssl = dep_on(tls, backend)
 

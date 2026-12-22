@@ -364,6 +364,20 @@ class TestAutoSettings(CompdbCase):
         self.assertTrue(self.driver_pair("--settings-h").endswith(
             os.path.join("inc", "custom-conf.h")))
 
+    def test_named_settings_h_wins_over_detection(self):
+        # A caller-named --settings-h stays the configuration: with
+        # --auto-settings on, detection must neither replace it nor
+        # blank it when it finds candidates of its own.
+        named = self.write("named/user_settings.h",
+                           "#define ENABLE_MQTT_TLS\n")
+        self.write("inc/user_settings.h", "#define WOLFMQTT_PORT 1\n")
+        self.write_db([("a.c", ["-Iinc", "-Inamed"])])
+        r = self.run_port("--auto-settings", "--settings-h", named,
+                          "--tls-macro", "ENABLE_MQTT_TLS",
+                          "--dep-wolfssl", "auto")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(named, self.driver_pair("--settings-h"))
+
     def test_forced_header_wins_over_include_directories(self):
         forced = self.write("build/autoconf.h", "#define WOLFMQTT_CONF 1\n")
         self.write("inc/user_settings.h",

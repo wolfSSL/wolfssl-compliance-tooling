@@ -45,6 +45,19 @@ class TestMacroOn(unittest.TestCase):
         self.assertFalse(
             config_scan.macro_on("#define X 0 /* zero */\n", "X"))
 
+    def test_define_inside_a_multiline_block_comment_is_ignored(self):
+        # The strip runs over the whole text: a '#define' line inside a
+        # multiline comment is not an active directive.
+        text = "/* start\n#define X 1\nstill comment */\n#define Y 2\n"
+        self.assertFalse(config_scan.macro_on(text, "X"))
+        self.assertTrue(config_scan.macro_on(text, "Y"))
+
+    def test_quoted_value_does_not_open_a_comment(self):
+        self.assertTrue(config_scan.macro_on(
+            '#define MSG "a/*b"\n#define X 1\n', "X"))
+        self.assertTrue(config_scan.macro_on(
+            '#define MSG "a/*b"\n', "MSG"))
+
     def test_missing_name_is_off(self):
         self.assertFalse(config_scan.macro_on("#define Y 1\n", "X"))
 

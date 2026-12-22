@@ -43,15 +43,63 @@ def read_text(path):
         return ""
 
 
-def _strip_comment(line):
-    return line.split("/*", 1)[0].split("//", 1)[0]
+def _strip_comments(text):
+    """Remove // and /* */ comments from C text, keeping the line structure
+    and quoted macro values intact.
+
+    The strip runs over the whole text, not line by line: a '#define' line
+    inside a multiline /* ... */ comment is not an active directive, and a
+    per-line split would treat it as one. Quote and escape state is tracked
+    so a value such as -DMSG=\"a/*b\" survives."""
+    out = []
+    i, n = 0, len(text)
+    in_block = False
+    quote = None
+    while i < n:
+        c = text[i]
+        if in_block:
+            if text.startswith("*/", i):
+                in_block = False
+                i += 2
+            elif c == "\n":
+                out.append(c)
+                i += 1
+            else:
+                i += 1
+            continue
+        if quote is not None:
+            out.append(c)
+            if c == "\\" and i + 1 < n:
+                out.append(text[i + 1])
+                i += 2
+                continue
+            if c == quote:
+                quote = None
+            i += 1
+            continue
+        if c in ('"', "'"):
+            quote = c
+            out.append(c)
+            i += 1
+            continue
+        if text.startswith("/*", i):
+            in_block = True
+            i += 2
+            continue
+        if text.startswith("//", i):
+            j = text.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
 
 
 def _define_parts(text, name=None, suffix=None):
     """Yield the value part of each literal '#define NAME ...' line whose
     name matches (equality, or a suffix when name is None)."""
-    for raw in text.splitlines():
-        parts = _strip_comment(raw).strip().split()
+    for raw in _strip_comments(text).splitlines():
+        parts = raw.strip().split()
         if len(parts) < 2 or parts[0] != "#define":
             continue
         if name is not None and parts[1] != name:
