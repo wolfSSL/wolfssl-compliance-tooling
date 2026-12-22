@@ -228,6 +228,11 @@ def main():
             dep_wolfssl = dep_on(tls, backend)
         kind = 'options-h'
     else:
+        # defs and incs are the normalized capture the inference expands
+        # and the driver records: the -D/-U tokens in --cflags order, and
+        # the include directories -- --include-dir, the -I/-isystem
+        # directories of --cflags, and the settings header's own
+        # directory -- in that order.
         defs, incs = cflags_tokens(args.cflags)
         incs = args.include_dir + incs
         if args.settings_h:
@@ -272,12 +277,19 @@ def main():
             tmps.append(cflags_out)
             # One token per line, and an empty capture stays an empty
             # file: a lone newline would read back as one empty token.
+            # The tokens are the normalized ones the inference expanded,
+            # so the driver's capture and the inference resolve the same
+            # headers: the -D/-U tokens in --cflags order (a later -U
+            # cancels an earlier -D, as the build's compile did), then
+            # the include directories as -I pairs in the inference's
+            # order. No separate --include-dir: the driver would place
+            # those after the CFLAGS -I directories, reversing the order
+            # the inference used.
+            toks = defs + [t for d in incs for t in ('-I', d)]
             with os.fdopen(fd, 'w', encoding='utf-8') as f:
-                f.write(''.join(tok + '\n' for tok in args.cflags))
+                f.write(''.join(tok + '\n' for tok in toks))
             cmd += ['--cflags-file', cflags_out,
                     '--settings-h', os.path.abspath(args.settings_h)]
-            for inc in args.include_dir:
-                cmd += ['--include-dir', inc]
             if args.hostcc:
                 cmd += ['--hostcc', args.hostcc]
         if args.root:

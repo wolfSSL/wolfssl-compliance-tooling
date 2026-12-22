@@ -218,17 +218,45 @@ class TestVisualStudioRoute(HeaderCase):
         argv = self.argv()
         self.assertIn("--settings-h", argv)
         self.assertEqual(self.conf, argv[argv.index("--settings-h") + 1])
-        self.assertEqual(["-D_WIN32"], self.cflags())
-        self.assertIn("--include-dir", argv)
-        self.assertEqual(self.d, argv[argv.index("--include-dir") + 1])
+        # The driver gets the normalized capture the inference expands:
+        # the -D/-U tokens in --cflags order, then the include
+        # directories -- --include-dir, the CFLAGS -I dirs, the settings
+        # header's own directory -- as -I pairs. No separate
+        # --include-dir, which would land after the CFLAGS -I dirs and
+        # reverse the inference's order.
+        self.assertEqual(["-D_WIN32", "-I", self.d,
+                          "-I", os.path.dirname(self.conf)],
+                         self.cflags())
+        self.assertNotIn("--include-dir", argv)
         # The settings route always passes a cflags file, even when the
-        # capture has no -D tokens.
-        self.write("empty.vcxproj", _VCXPROJ.replace("-D", "-D"))
+        # capture has no -D tokens: the settings header's directory
+        # still rides along, so the capture resolves the headers the
+        # template includes beside itself.
         r = self.run_frontend("--vcxproj", self.proj, "--settings-h",
                               self.conf, "--driver", self.stub)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("--cflags-file", self.argv())
-        self.assertEqual([], self.cflags())
+        self.assertEqual(["-I", os.path.dirname(self.conf)], self.cflags())
+
+    def test_undef_token_reaches_inference_and_driver_in_order(self):
+        log = os.path.join(self.d, "hostcc.log")
+        cc = self.make_hostcc(
+            "hostcc",
+            'for a in "$@"; do echo "$a" >> "%s"; done\n'
+            "echo '#define NOT_TLS 1'\n" % log)
+        r = self.run_frontend(
+            "--vcxproj", self.proj, "--settings-h", self.conf,
+            "--cflags=-DSELECT", "--cflags=-USELECT", "--hostcc", cc,
+            "--tls-macro", "ENABLE_MQTT_TLS", "--dep-wolfssl", "auto",
+            "--driver", self.stub)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # The recording keeps the ordered -D/-U pair, so a -U cancels
+        # the -D exactly as inference reads it.
+        self.assertEqual(self.cflags()[:2], ["-DSELECT", "-USELECT"])
+        with open(log) as f:
+            used = f.read().splitlines()
+        self.assertIn("-DSELECT", used)
+        self.assertIn("-USELECT", used)
 
     def test_hostcc_is_forwarded_and_used_for_inference(self):
         log = os.path.join(self.d, "hostcc.log")

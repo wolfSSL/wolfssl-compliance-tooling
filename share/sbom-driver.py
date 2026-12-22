@@ -348,18 +348,23 @@ def load_cflags(cflags_file):
 
 
 def parse_cflags(toks):
-    """Return the -D flags and the -I/-isystem flags of a CFLAGS token list."""
+    """Return the -D/-U flags and the -I/-isystem flags of a CFLAGS token
+    list.
+
+    The -D and -U tokens stay in their CFLAGS order: the host compiler
+    applies them in sequence, so a later -U cancels an earlier -D of the
+    same name, exactly as the build's own compile did."""
     defs, incs = [], []
     i = 0
     while i < len(toks):
         t = toks[i]
-        if t == "-D":
-            # Separated "-D NAME"; a bare "-D" before another flag or at the
-            # end has no name and is skipped.
+        if t in ("-D", "-U"):
+            # Separated "-D NAME"/"-U NAME"; a bare flag before another
+            # flag or at the end has no name and is skipped.
             if i + 1 < len(toks) and not toks[i + 1].startswith("-"):
-                defs.append("-D" + toks[i + 1])
+                defs.append(t + toks[i + 1])
                 i += 1
-        elif t.startswith("-D"):
+        elif t.startswith("-D") or t.startswith("-U"):
             defs.append(t)
         elif t in ("-I", "-isystem", "-include") and i + 1 < len(toks):
             # Separated form: keep -I/-isystem, but never a second -include
@@ -378,8 +383,9 @@ def capture_macros(hostcc, toks, settings_h="", include_dirs=()):
 
     The capture must see BOTH inputs that determine the configuration:
 
-      * the ``-D`` tokens from CFLAGS, which select features
-        (``-DWOLFBOOT_SIGN_ECC256``), and
+      * the ``-D``/``-U`` tokens from CFLAGS, which select features
+        (``-DWOLFBOOT_SIGN_ECC256``), kept in order so a later ``-U``
+        cancels an earlier ``-D`` of the same name as the build did, and
       * the settings header those tokens are interpreted by, reached via
         ``-include``.
 
@@ -679,7 +685,9 @@ def main():
                 # That is a real configuration when --settings-h is set. With
                 # neither -D flags nor a settings header, warn instead of
                 # recording a silent empty configuration.
-                if not parse_cflags(toks)[0] and not args.settings_h:
+                if (not any(d.startswith("-D")
+                            for d in parse_cflags(toks)[0])
+                        and not args.settings_h):
                     print("WARNING: CFLAGS hold no -D flags and --settings-h "
                           "is unset; the capture has no configuration.",
                           file=sys.stderr)
