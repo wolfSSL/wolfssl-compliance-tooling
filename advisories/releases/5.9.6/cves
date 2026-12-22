@@ -1,0 +1,24 @@
+# Pinned CVE membership for wolfSSL 5.9.6
+#
+# ChangeLog Vulnerabilities bullets whose overlay fixed_versions
+# contains 5.9.6. One 5.9.6 bullet (CVE-2026-110038) shipped in
+# 5.9.4; it lives in prior-release.cves. CVE-2026-89134 and
+# CVE-2026-93302 are named only in bullet bodies; see mentions.cves.
+CVE-2026-150191
+CVE-2026-150192
+CVE-2026-155377
+CVE-2026-154341
+CVE-2026-118098
+CVE-2026-154324
+CVE-2026-151701
+CVE-2026-154343
+CVE-2026-153398
+CVE-2026-154342
+CVE-2026-154296
+CVE-2026-154295
+CVE-2026-122046
+CVE-2026-154291
+CVE-2026-121726
+CVE-2026-124215
+CVE-2026-154344
+CVE-2026-151872

@@ -200,9 +200,9 @@ class ReleaseCatalogueTests(unittest.TestCase):
         self.overlay = ac.load_overlay_map(
             str(ROOT / 'advisories' / 'vex-overlay.json'))
 
-    def test_discovers_5_9_1_5_9_2_and_5_9_4(self):
+    def test_discovers_5_9_1_5_9_2_5_9_4_and_5_9_6(self):
         names = [p.name for p in self.dirs]
-        self.assertEqual(names, ['5.9.1', '5.9.2', '5.9.4'])
+        self.assertEqual(names, ['5.9.1', '5.9.2', '5.9.4', '5.9.6'])
 
     def test_every_release_is_fully_covered(self):
         self.assertTrue(self.dirs)
@@ -250,9 +250,14 @@ class ReleaseCatalogueTests(unittest.TestCase):
 
 
 class ReleaseCdxRatingsTests(unittest.TestCase):
-    """CycloneDX is the machine-readable CVSS v4 path (CSAF 2.0 has no v4)."""
+    """CycloneDX is the machine-readable CVSS path. CVSS v4 is preferred, but
+    v3.1 is accepted: CSAF 2.0 carries only v3, the generator falls back
+    v4 > v3.1 > v3.0 > v2, and CVSS v4 is not mandated."""
 
-    def test_every_pinned_cve_has_cvss_v4_rating(self):
+    # CycloneDX rating methods that count as a machine-readable CVSS score.
+    _ACCEPTED_CVSS_METHODS = {'CVSSv4', 'CVSSv31'}
+
+    def test_every_pinned_cve_has_cvss_v4_or_v31_rating(self):
         ga_loader = SourceFileLoader('ga', str(HERE / 'gen-advisory'))
         spec = importlib.util.spec_from_loader('ga', ga_loader)
         ga = importlib.util.module_from_spec(spec)
@@ -270,7 +275,8 @@ class ReleaseCdxRatingsTests(unittest.TestCase):
             missing = []
             for v in bom['vulnerabilities']:
                 ratings = v.get('ratings') or []
-                if not any(r.get('method') == 'CVSSv4' and r.get('score') is not None
+                if not any(r.get('method') in self._ACCEPTED_CVSS_METHODS
+                           and r.get('score') is not None
                            for r in ratings):
                     missing.append(v['id'])
             self.assertFalse(missing, (d.name, missing))

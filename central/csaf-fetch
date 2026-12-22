@@ -11,7 +11,7 @@ none. csaf-verify checks signatures only when --fingerprint is passed.
 
 --vex also downloads the CycloneDX file beside each CSAF document
 (`name.json` -> `name.cdx.json`) and checks that the CVE ids match and
-that each VEX entry has a CVSS v4 score from 0 to 10. A missing VEX
+that each VEX entry has a CVSS v4 or v3.1 score from 0 to 10. A missing VEX
 file fails the command. Those files are not listed in index.txt.
 
 Pure stdlib.
@@ -86,13 +86,19 @@ def _cve_ids(doc, key):
     return ids
 
 
-def has_cvss_v4_score(ratings):
-    """True when one rating is CVSS v4 and its score is a number from 0 to 10.
+_ACCEPTED_CVSS_METHODS = ('CVSSv4', 'CVSSv31')
+
+
+def has_cvss_score(ratings):
+    """True when one rating is CVSS v4 or v3.1 and its score is a number
+    from 0 to 10. The version is not forced; a numeric score is still
+    required.
 
     A JSON boolean is an int in Python, so True and False are rejected.
     """
     for rating in ratings:
-        if not isinstance(rating, dict) or rating.get('method') != 'CVSSv4':
+        if (not isinstance(rating, dict)
+                or rating.get('method') not in _ACCEPTED_CVSS_METHODS):
             continue
         score = rating.get('score')
         if isinstance(score, bool) or not isinstance(score, (int, float)):
@@ -140,10 +146,11 @@ def check_vex_file(csaf_path, vex_path):
             return f'{vex_path.name}: ratings is not a list'
         if any(not isinstance(rating, dict) for rating in ratings):
             return f'{vex_path.name}: rating is not an object'
-        if not has_cvss_v4_score(ratings):
+        if not has_cvss_score(ratings):
             missing_score.append(vuln['id'])
     if missing_score:
-        return f'{vex_path.name}: missing CVSS v4: {", ".join(missing_score)}'
+        return (f'{vex_path.name}: missing CVSS v4/v3.1: '
+                f'{", ".join(missing_score)}')
     return None
 
 

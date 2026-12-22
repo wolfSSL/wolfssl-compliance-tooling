@@ -1,0 +1,4 @@
+# ChangeLog 5.9.6 Vulnerabilities bullets that were fixed in 5.9.4.
+# Records and overlay stay in the catalogue; they are not members of
+# the 5.9.6 pin list or the wolfssl-5.9.6 bundle.
+CVE-2026-110038

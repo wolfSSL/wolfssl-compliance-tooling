@@ -1,0 +1,9 @@
+# CVE ids that appear in the 5.9.6 Vulnerabilities section but do not
+# head a bullet. The strict parser drops these; the completeness gate
+# must name them rather than treat a partial miss as success.
+#
+# Both are "same invariant family as" cross-references in bullet bodies:
+# CVE-2026-89134 in the CVE-2026-154296 bullet, CVE-2026-93302 in the
+# CVE-2026-154295 bullet. Neither is a 5.9.6 member.
+CVE-2026-89134
+CVE-2026-93302

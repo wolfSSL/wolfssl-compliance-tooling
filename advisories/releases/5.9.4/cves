@@ -4,6 +4,8 @@
 # contains 5.9.4. Every 5.9.4 bullet shipped in 5.9.4, so there is
 # no prior-release.cves. CVE-2026-6731 is named only in a bullet
 # body (the CVE-2026-89134 incomplete-fix note); see mentions.cves.
+# CVE-2026-110038 was fixed in 5.9.4 but disclosed as a 5.9.6
+# ChangeLog bullet; see supplemental.cves.
 CVE-2026-93302
 CVE-2026-89102
 CVE-2026-89136
@@ -15,3 +17,4 @@ CVE-2026-15442
 CVE-2026-94417
 CVE-2026-94418
 CVE-2026-94419
+CVE-2026-110038

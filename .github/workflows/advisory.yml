@@ -183,13 +183,15 @@ jobs:
           VALID=$(ls "${ADV}"/CVE-*.csaf.json | head -n 1)
           node tools/csaf-validate/test_csaf_validate.mjs "${VALID}"
 
-      - name: CycloneDX 1.6 strict schema and CVSS v4 ratings
+      - name: CycloneDX 1.6 strict schema and CVSS v4/v3.1 ratings
         run: |
           python3 - <<'PY'
           import glob, json, os, sys
           from cyclonedx.validation.json import JsonStrictValidator
           from cyclonedx.schema import SchemaVersion
           v = JsonStrictValidator(SchemaVersion.V1_6)
+          # A machine-readable CVSS score is required, but the version is not.
+          accepted_methods = {'CVSSv4', 'CVSSv31'}
           paths = sorted(glob.glob(os.environ['ADV'] + '/*.cdx.json'))
           assert paths, 'no CycloneDX VEX documents were generated'
           missing = []
@@ -202,12 +204,13 @@ jobs:
               bom = json.loads(text)
               for vuln in bom.get('vulnerabilities') or []:
                   ratings = vuln.get('ratings') or []
-                  if not any(r.get('method') == 'CVSSv4' and r.get('score') is not None
+                  if not any(r.get('method') in accepted_methods
+                             and r.get('score') is not None
                              for r in ratings):
                       missing.append(f"{p}:{vuln.get('id')}")
               print(f'OK: {p}')
           if missing:
-              print('missing CVSSv4 ratings:', missing, file=sys.stderr)
+              print('missing CVSS v4/v3.1 ratings:', missing, file=sys.stderr)
               sys.exit(1)
           PY
 

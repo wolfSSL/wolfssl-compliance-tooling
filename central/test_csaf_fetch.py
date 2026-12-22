@@ -101,19 +101,23 @@ class FetchTests(unittest.TestCase):
                 a == 'wolfssl-compliance-tooling-csaf-fetch' for a in agents))
             self.assertNotIn('wolfglass', agents[0])
 
-    def test_cvss_v4_score_is_a_number_from_0_to_10(self):
-        self.assertTrue(fetch.has_cvss_v4_score(
-            [{'method': 'CVSSv4', 'score': 0}]))
-        self.assertTrue(fetch.has_cvss_v4_score(
-            [{'method': 'CVSSv4', 'score': 10}]))
-        self.assertTrue(fetch.has_cvss_v4_score(
-            [{'method': 'CVSSv4', 'score': 7.5}]))
-        for bad in (None, False, True, '', '7.5', -0.1, 10.1):
-            self.assertFalse(
-                fetch.has_cvss_v4_score([{'method': 'CVSSv4', 'score': bad}]),
-                bad)
-        self.assertFalse(fetch.has_cvss_v4_score(
+    def test_cvss_v4_or_v31_score_is_a_number_from_0_to_10(self):
+        for method in ('CVSSv4', 'CVSSv31'):
+            self.assertTrue(fetch.has_cvss_score(
+                [{'method': method, 'score': 0}]))
+            self.assertTrue(fetch.has_cvss_score(
+                [{'method': method, 'score': 10}]))
+            self.assertTrue(fetch.has_cvss_score(
+                [{'method': method, 'score': 7.5}]))
+            for bad in (None, False, True, '', '7.5', -0.1, 10.1):
+                self.assertFalse(
+                    fetch.has_cvss_score([{'method': method, 'score': bad}]),
+                    (method, bad))
+        # Other CVSS versions are not accepted.
+        self.assertFalse(fetch.has_cvss_score(
             [{'method': 'CVSSv3', 'score': 7.5}]))
+        self.assertFalse(fetch.has_cvss_score(
+            [{'method': 'CVSSv2', 'score': 7.5}]))
 
     def test_vex_must_match_the_csaf_cve_list(self):
         csaf = {
