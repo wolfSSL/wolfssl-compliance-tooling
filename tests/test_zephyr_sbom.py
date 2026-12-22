@@ -201,6 +201,20 @@ class TestDefines(unittest.TestCase):
             zephyr._defines([self.entry("-DA"), self.entry("-UA")])
 
 
+class TestPullsZephyr(_ZephyrTest):
+    def test_directive_whitespace_variants_are_matched(self):
+        # Valid C allows whitespace around '#' and 'include' and after
+        # the bracket; a miss would hand the header to the host.
+        self.assertTrue(zephyr.pulls_zephyr(
+            self.write("inc/a.h", "# include  <zephyr/net/socket.h>\n")))
+        self.assertTrue(zephyr.pulls_zephyr(
+            self.write("inc/b.h", '#include   "zephyr/net/socket.h"\n')))
+
+    def test_plain_text_mention_is_not_a_directive(self):
+        self.assertFalse(zephyr.pulls_zephyr(
+            self.write("inc/c.h", "// see <zephyr/net/socket.h>\n")))
+
+
 class TestUserSettings(_ZephyrTest):
     def setUp(self):
         super().setUp()
@@ -431,6 +445,19 @@ class TestDriverForwarding(_ZephyrTest):
             self.assertIn(pair, pairs)
         self.assertIn("--source-only", argv)
 
+    def test_header_undefining_tls_turns_the_dependency_off(self):
+        # The captured lines are the final state of the -D flags and
+        # the settings header together: the header undefines the -D the
+        # build passed, so the dependency follows the header, not the
+        # flag.
+        settings = self.write("zephyr/undef_tls.h",
+                              "#undef ENABLE_MQTT_TLS\n")
+        argv = self.run_main(
+            ["--user-settings", settings, "--tls-macro",
+             "ENABLE_MQTT_TLS", "--dep-wolfssl", "auto"],
+            ["-DENABLE_MQTT_TLS"])
+        self.assertIn(("--dep-wolfssl", "no"), list(zip(argv, argv[1:])))
+
     def test_options_h_replaces_source_only(self):
         opts = self.write("options.h", "#define HAVE_X 1\n")
         argv = self.run_main(["--options-h", opts])
@@ -584,6 +611,27 @@ class TestAutoConfig(_ZephyrTest):
                               "--dep-wolfssl", "auto", "--print-only")
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("--tls-macro", r.stderr)
+
+    def test_auto_dep_without_a_configuration_route_fails(self):
+        # The source-only route has no configuration to infer from, and
+        # 'auto' is not a value the generator accepts.
+        compdb = self.write_compdb([("src/core.c", LIB)])
+        r = self.run_frontend("--compdb", compdb, "--dep-wolfssl", "auto",
+                              "--tls-macro", "ENABLE_MQTT_TLS",
+                              "--print-only")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--user-settings", r.stderr)
+
+    def test_detected_header_setting_tls_to_zero_turns_dep_off(self):
+        # The capture is the final preprocessed state: the header's 0
+        # outvotes the -D the build passed.
+        self.write("inc/user_settings.h", "#define ENABLE_MQTT_TLS 0\n")
+        argv, _opts = self.run_auto(
+            ["--auto-config", "--tls-macro", "ENABLE_MQTT_TLS",
+             "--dep-wolfssl", "auto"],
+            flags=["-DENABLE_MQTT_TLS", "-I",
+                   os.path.join(self.mod, "inc")])
+        self.assertIn(("--dep-wolfssl", "no"), list(zip(argv, argv[1:])))
 
     def test_kconfig_tls_macro_alone_enables_inference(self):
         autoconf = os.path.join(self.build, "autoconf.h")

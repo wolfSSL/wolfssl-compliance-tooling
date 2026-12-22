@@ -286,9 +286,14 @@ def capture_user_settings(entries, settings_h, hostcc=None):
 
 def pulls_zephyr(path):
     """True when a header includes Zephyr headers the host compiler cannot
-    resolve, so it must not be preprocessed on the host."""
-    text = read_text(path)
-    return ('#include <zephyr/' in text or '#include "zephyr/' in text)
+    resolve, so it must not be preprocessed on the host.
+
+    Matched as a preprocessor directive, not as a literal string: valid C
+    allows whitespace around the '#' and the keyword and after the bracket
+    ('# include  <zephyr/net/socket.h>'), and a miss would hand such a
+    header to the host compiler anyway."""
+    return re.search(r'#\s*include\s*[<"]\s*zephyr/', read_text(path)) \
+        is not None
 
 
 def synthesize_options(flags, tls, backend, tls_macros, backend_macros):
@@ -322,10 +327,14 @@ def synthesize_options(flags, tls, backend, tls_macros, backend_macros):
 def auto_config(entries, args):
     """Detect the module's configuration from its compile commands.
 
-    Returns (settings, synth_text, tls, backend): exactly one of settings
-    (a header the host compiler can preprocess) and synth_text (a flat
-    header synthesized from the -D macros) is not None; tls/backend are
-    proven from the -D flags and the forced headers already.
+    Returns (settings, synth_text, tls_f, backend_f, tls_t, backend_t):
+    exactly one of settings (a header the host compiler can preprocess)
+    and synth_text (a flat header synthesized from the -D macros) is not
+    None. The proof is split by source: tls_f/backend_f come from the -D
+    flags and apply when there is no capture to supersede them, while
+    tls_t/backend_t come from header text (the forced headers and any
+    accepted settings candidate, including one that pulls Zephyr headers
+    and so cannot be preprocessed) and always count.
     """
     flags = _defines(entries)
     root = os.path.realpath(args.root)
@@ -348,14 +357,25 @@ def auto_config(entries, args):
                 if path not in forced:
                     forced.append(path)
 
-    tls = any(flag_on(flags, m) for m in args.tls_macro)
-    backend = any(flag_on(flags, m) for m in args.backend_macro)
+    tls_f = any(flag_on(flags, m) for m in args.tls_macro)
+    backend_f = any(flag_on(flags, m) for m in args.backend_macro)
+    tls_t = backend_t = False
 
     def note(path):
-        nonlocal settings
-        if (settings is None and os.path.isfile(path)
-                and settings_header_ok(path, names, hints)
-                and not pulls_zephyr(path)):
+        # An accepted candidate proves its macros from its text even when
+        # it pulls Zephyr headers and cannot become the captured settings:
+        # rejecting the header must not discard the proof it carries.
+        nonlocal settings, tls_t, backend_t
+        if not (os.path.isfile(path) and settings_header_ok(path,
+                                                            names, hints)):
+            return
+        text = read_text(path)
+        if any(macro_on(text, m)
+               for m in args.kconfig_tls_macro + args.tls_macro):
+            tls_t = True
+        if any(macro_on(text, m) for m in args.backend_macro):
+            backend_t = True
+        if settings is None and not pulls_zephyr(path):
             settings = path
 
     settings = None
@@ -363,9 +383,9 @@ def auto_config(entries, args):
         text = read_text(path)
         if any(macro_on(text, m)
                for m in args.kconfig_tls_macro + args.tls_macro):
-            tls = True
+            tls_t = True
         if any(macro_on(text, m) for m in args.backend_macro):
-            backend = True
+            backend_t = True
         for rel in settings_file_defines(text):
             candidates = [os.path.join(inc, rel) for inc in includes]
             candidates.append(os.path.join(root, 'zephyr', rel))
@@ -389,10 +409,11 @@ def auto_config(entries, args):
                 break
 
     if settings is not None:
-        return settings, None, tls, backend
-    return None, synthesize_options(flags, tls, backend,
+        return settings, None, tls_f, backend_f, tls_t, backend_t
+    return None, synthesize_options(flags, tls_f or tls_t,
+                                    backend_f or backend_t,
                                     args.tls_macro, args.backend_macro), \
-        tls, backend
+        tls_f, backend_f, tls_t, backend_t
 
 
 def main():
@@ -491,6 +512,12 @@ def main():
         sys.exit("ERROR: --dep-wolfssl auto needs --tls-macro, "
                  "--kconfig-tls-macro and/or --backend-macro to infer "
                  "from.")
+    if infer and not (args.user_settings or args.auto_config
+                      or args.options_h):
+        # The source-only route has no configuration to infer from, and
+        # 'auto' is not a value the generator accepts.
+        sys.exit("ERROR: --dep-wolfssl auto needs --user-settings, "
+                 "--auto-config or --options-h to infer from.")
 
     settings = None       # captured macro lines for the --options-h handoff
     synth_text = None     # synthesized flat header (auto-config)
@@ -509,28 +536,39 @@ def main():
             settings = capture_user_settings(entries, args.user_settings,
                                              args.hostcc)
             if infer:
-                flags = _defines(entries)
-                tls = any(flag_on(flags, m) for m in args.tls_macro)
-                backend = any(flag_on(flags, m) for m in args.backend_macro)
+                # The captured lines are the final preprocessed state of
+                # the -D flags and the settings header together, so a
+                # header that undefines the TLS macro or sets it to 0
+                # turns the dependency off; the flag state alone must not
+                # outvote it.
                 diff = '\n'.join(settings)
-                tls = tls or any(dump_on(diff, m) for m in args.tls_macro)
-                backend = backend or any(dump_on(diff, m)
-                                         for m in args.backend_macro)
+                tls = any(dump_on(diff, m) for m in args.tls_macro)
+                backend = any(dump_on(diff, m) for m in args.backend_macro)
                 dep_wolfssl = dep_on(tls, backend)
         elif args.auto_config and not args.options_h:
             # --options-h replaces detection: the caller's header is the
             # configuration, exactly as with --user-settings.
-            detected, synth_text, tls, backend = auto_config(entries, args)
+            (detected, synth_text, tls_f, backend_f,
+             tls_t, backend_t) = auto_config(entries, args)
             if detected is not None:
                 hostcc = (args.hostcc or os.environ.get('HOSTCC') or 'cc')
                 settings = capture_user_settings(entries, detected, hostcc)
-                if infer:
-                    diff = '\n'.join(settings)
-                    tls = tls or any(dump_on(diff, m)
-                                     for m in args.tls_macro)
-                    backend = backend or any(dump_on(diff, m)
-                                             for m in args.backend_macro)
             if infer:
+                if detected is not None:
+                    # Same final-state rule as --user-settings; the
+                    # header-text proof (a Kconfig TLS symbol or a macro
+                    # from a settings header the host cannot preprocess)
+                    # stays, because the capture's baseline already
+                    # includes the forced headers.
+                    diff = '\n'.join(settings)
+                    tls = (any(dump_on(diff, m) for m in args.tls_macro)
+                           or tls_t)
+                    backend = (any(dump_on(diff, m)
+                                   for m in args.backend_macro)
+                               or backend_t)
+                else:
+                    tls = tls_f or tls_t
+                    backend = backend_f or backend_t
                 dep_wolfssl = dep_on(tls, backend)
         elif args.options_h and infer:
             # The generator records only this header, so the dependency
