@@ -18,6 +18,16 @@ src/ssl_api_*.c, is not an entry of its own. `--included-sources` adds those
 by rerunning the selected commands with -M, which needs a gcc- or clang-style
 compiler and runs the compilers the database names.
 
+`--auto-settings` finds the build's settings header in the database instead
+of requiring the caller to name it: the forced `-include`/`-imacros` headers
+first, then the `-I`/`-isystem` directories in the order the compile commands
+list them (so a settings header that includes sdkconfig.h sees it), skipping
+system directories. The header and those directories are forwarded to the
+driver's capture, and with `--dep-wolfssl auto` the wolfSSL dependency is
+inferred by expanding the configuration through the host compiler:
+`--tls-macro` on and no `--backend-macro` on (a backend such as curl keeps
+the TLS macros and links its own library instead).
+
 The extracted sources + defines are handed to the shared driver (sbom-driver),
 so the resulting CycloneDX 1.6 / SPDX 2.3 SBOM is identical in shape to the Make,
 CMake, and IAR paths.
@@ -42,6 +52,13 @@ SCAN_EXTS = ('.c', '.cc', '.cpp', '.cxx', '.S')
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 # The shared driver is the sibling of this frontends/ directory.
 DEFAULT_DRIVER = os.path.join(os.path.dirname(SCRIPT_DIR), "sbom-driver")
+sys.path.insert(0, SCRIPT_DIR)
+from config_scan import (  # noqa: E402
+    DEFAULT_SETTINGS_HEADERS, ScanError, dep_on, dump_on, flag_on,
+    is_system_include, macro_on, preprocess, read_text, settings_header_ok)
+
+# The compile-command options that decide a build's configuration.
+_CFG_OPTS = ('-I', '-isystem', '-include', '-imacros', '-D', '-U')
 
 
 def entry_tokens(entry):
@@ -101,6 +118,92 @@ def extract_defines(tokens):
     return list(active.values())
 
 
+def option_pairs(tokens):
+    """Yield (option, argument) for the configuration options of one
+    compile command, with the joined forms (-Ipath, -DNAME=1, -UFOO)
+    split. Argument None for a bare flag."""
+    i = 0
+    while i < len(tokens):
+        t = tokens[i]
+        hit = False
+        for o in _CFG_OPTS:
+            if t == o:
+                arg = tokens[i + 1] if i + 1 < len(tokens) else None
+                yield o, arg
+                i += 2 if arg is not None else 1
+                hit = True
+                break
+            if t.startswith(o) and len(t) > len(o):
+                yield o, t[len(o):]
+                i += 1
+                hit = True
+                break
+        if not hit:
+            i += 1
+
+
+def scan_entries(picked, args, root, detect):
+    """Walk the selected compile commands and return
+    (settings_header_or_None, include_dirs, config_tokens).
+
+    include_dirs are the -I/-isystem directories in the order the commands
+    list them, system directories dropped and duplicates kept out, so the
+    driver's capture resolves a settings header's own #includes the same
+    way the build did. config_tokens are the -D/-U tokens in order; a
+    later -U cancels an earlier -D of the same name.
+
+    With detect, a settings header is looked for in the forced
+    -include/-imacros headers first, then in the include directories of
+    each command; the first acceptable candidate wins. A caller-named
+    --settings-header name is accepted on its own; a default basename
+    (user_settings.h) must also mention the product or a
+    --tls-macro/--backend-macro name in its text, so a user_settings.h
+    belonging to another library on the same include path is not picked
+    up."""
+    names = set(args.settings_header)
+    hints = [args.name.upper()]
+    hints += [m.upper() for m in args.tls_macro + args.backend_macro]
+    inc_dirs, cc_defs = [], []
+    seen = set()
+    settings = None
+    for _fpath, entry in picked:
+        directory = entry.get('directory') or root
+        entry_includes = []
+        for opt, arg in option_pairs(entry_tokens(entry)):
+            if arg is None:
+                continue
+            if opt in ('-D', '-U'):
+                cc_defs.append(opt + arg)
+            elif opt in ('-I', '-isystem'):
+                inc = arg if os.path.isabs(arg) else os.path.join(directory, arg)
+                inc = os.path.abspath(inc)
+                entry_includes.append(inc)
+                if is_system_include(inc) or inc in seen:
+                    continue
+                seen.add(inc)
+                inc_dirs.append(inc)
+            elif opt in ('-include', '-imacros') and detect \
+                    and settings is None:
+                path = (arg if os.path.isabs(arg)
+                        else os.path.join(directory, arg))
+                if os.path.isfile(path) and settings_header_ok(
+                        path, names, hints):
+                    settings = os.path.abspath(path)
+        if settings is None and detect:
+            for inc in entry_includes:
+                if is_system_include(inc):
+                    continue
+                for base in sorted(names | set(DEFAULT_SETTINGS_HEADERS)):
+                    path = os.path.join(inc, base)
+                    if os.path.isfile(path) and settings_header_ok(
+                            path, names, hints):
+                        settings = os.path.abspath(path)
+                        break
+                if settings:
+                    break
+    return settings, inc_dirs, cc_defs
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__,
@@ -126,7 +229,10 @@ def main():
     ap.add_argument('--license-text', default=None)
     ap.add_argument('--supplier', default=None)
     ap.add_argument('--component-type', default=None)
-    ap.add_argument('--dep-wolfssl', default=None)
+    ap.add_argument('--dep-wolfssl', default=None,
+                    help="yes, no, or auto: infer from --tls-macro and "
+                         "--backend-macro against the captured "
+                         "configuration.")
     ap.add_argument('--dep-wolfcrypt', default=None)
     ap.add_argument('--dep-openssl', default=None)
     ap.add_argument('--dep-libcurl', default=None)
@@ -146,6 +252,28 @@ def main():
     ap.add_argument('--include-dir', action='append', default=[],
                     help='Include directory for the capture (repeatable), '
                          'typically the directory holding user_settings.h.')
+    ap.add_argument('--auto-settings', action='store_true',
+                    help='Detect the settings header from the database '
+                         '(forced -include/-imacros headers first, then '
+                         'the -I/-isystem directories in command order; '
+                         'see the module docstring). Skipped when '
+                         '--options-h or --settings-h is given.')
+    ap.add_argument('--settings-header', action='append', default=[],
+                    help='Settings-header basename to look for with '
+                         '--auto-settings (repeatable). Default: '
+                         'user_settings.h, accepted only when its text '
+                         'mentions the product or a --tls-macro/'
+                         '--backend-macro name.')
+    ap.add_argument('--tls-macro', action='append', default=[],
+                    help='Macro that means the build links wolfSSL '
+                         '(repeatable).')
+    ap.add_argument('--backend-macro', action='append', default=[],
+                    help='Macro that replaces the wolfSSL dependency with '
+                         'a backend such as curl (repeatable).')
+    ap.add_argument('--hostcc', default=None,
+                    help='Host compiler for the --dep-wolfssl auto capture '
+                         "(default: $HOSTCC, else cc). Also forwarded to "
+                         'the driver.')
     ap.add_argument('--crypto-only', default=None,
                     help='auto|yes|no, forwarded to the generator.')
     ap.add_argument('--cdx-out', default=None)
@@ -161,6 +289,10 @@ def main():
     if args.options_h and (args.settings_h or args.include_dir):
         sys.exit("ERROR: --settings-h and --include-dir only feed the -D "
                  "capture; drop them when passing --options-h.")
+    infer = args.dep_wolfssl == 'auto'
+    if infer and not (args.tls_macro or args.backend_macro):
+        sys.exit("ERROR: --dep-wolfssl auto needs --tls-macro and/or "
+                 "--backend-macro to infer from.")
     if not os.path.isfile(args.compdb):
         sys.exit(f"ERROR: compilation database not found: {args.compdb}")
     with open(args.compdb) as f:
@@ -178,6 +310,7 @@ def main():
     root_abs = os.path.realpath(args.root) if args.root else None
 
     srcs, seen, selected = [], set(), []
+    picked = []      # every selected (source, entry), for the settings scan
     defined = {}     # macro name -> (token, first file that set it)
     conflicts = {}   # macro name -> {token: example file}
     for entry in db:
@@ -212,6 +345,7 @@ def main():
                 vals = conflicts.setdefault(
                     name, {defined[name][0]: defined[name][1]})
                 vals.setdefault(d, fpath)
+        picked.append((fpath, entry))
         if not os.path.isfile(fpath):
             continue
         if fpath not in seen:
@@ -280,9 +414,53 @@ def main():
 
     defines = sorted(tok for tok, _src in defined.values())
 
+    # Settings-header detection and the dependency inference read the same
+    # scan: the include directories and the -D/-U tokens of the selected
+    # commands. --options-h replaces the -D capture, so it short-circuits
+    # both.
+    settings = args.settings_h
+    cap_includes, cc_defs = [], []
+    if not args.options_h:
+        detect = bool(args.auto_settings) and not args.settings_h
+        settings, cap_includes, cc_defs = scan_entries(
+            picked, args, args.root or os.getcwd(), detect)
+
+    dep_wolfssl = args.dep_wolfssl
+    if infer:
+        if args.options_h:
+            # The generator records only this header, so the dependency
+            # follows the header: a -D on the compile line that the header
+            # lacks adds no component.
+            text = read_text(args.options_h)
+            tls = any(macro_on(text, m) for m in args.tls_macro)
+            backend = any(macro_on(text, m) for m in args.backend_macro)
+            dep_wolfssl = dep_on(tls, backend)
+        else:
+            incs = cap_includes + list(args.include_dir)
+            if settings:
+                incs.append(os.path.dirname(os.path.abspath(settings)))
+                if args.root:
+                    incs.append(os.path.abspath(args.root))
+                hostcc = args.hostcc or os.environ.get('HOSTCC') or 'cc'
+                try:
+                    dump = preprocess(hostcc, incs, cc_defs, settings)
+                except ScanError as e:
+                    sys.exit(f"ERROR: {e}")
+                tls = any(dump_on(dump, m) for m in args.tls_macro)
+                backend = any(dump_on(dump, m) for m in args.backend_macro)
+            else:
+                tls = any(flag_on(cc_defs, m) for m in args.tls_macro)
+                backend = any(flag_on(cc_defs, m)
+                              for m in args.backend_macro)
+            dep_wolfssl = dep_on(tls, backend)
+
     if args.print_only:
         print(f"# {len(srcs)} sources ({len(included)} included), "
               f"{len(defines)} defines")
+        if settings:
+            print(f"\n[settings] {settings}")
+        if infer:
+            print(f"\n# inferred --dep-wolfssl {dep_wolfssl}")
         print("\n[defines]")
         for d in defines:
             print(f"  -D{d}")
@@ -324,19 +502,20 @@ def main():
                       ('--license-text', args.license_text),
                       ('--supplier', args.supplier),
                       ('--component-type', args.component_type),
-                      ('--dep-wolfssl', args.dep_wolfssl),
+                      ('--dep-wolfssl', dep_wolfssl),
                       ('--dep-wolfcrypt', args.dep_wolfcrypt),
                       ('--dep-openssl', args.dep_openssl),
                       ('--dep-libcurl', args.dep_libcurl),
                       ('--dep-libwebsockets', args.dep_libwebsockets),
-                      ('--settings-h', args.settings_h),
+                      ('--settings-h', settings),
+                      ('--hostcc', args.hostcc),
                       ('--crypto-only', args.crypto_only),
                       ('--gen-sbom', args.gen_sbom),
                       ('--cdx-out', args.cdx_out),
                       ('--spdx-out', args.spdx_out)):
         if val:
             cmd += [flag, val]
-    for inc in args.include_dir:
+    for inc in cap_includes + list(args.include_dir):
         cmd += ['--include-dir', inc]
     for dv in args.dep_version:
         cmd += ['--dep-version', dv]
