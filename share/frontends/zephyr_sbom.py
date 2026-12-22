@@ -24,6 +24,17 @@ macros its settings header defines, preprocessed by the build's own compiler
 with the module's compile command. `--options-h` records a flat `#define`
 header instead.
 
+`--auto-config` finds the configuration in the compile database instead of
+requiring the caller to name the settings header: it scans the commands'
+forced `-include`/`-imacros` headers (autoconf.h and friends) for Kconfig
+`*_SETTINGS_FILE` indirection and for the TLS/backend macros named with
+`--tls-macro`/`--backend-macro`, then the `-I` directories for a settings
+header. A header the host compiler cannot preprocess (one that includes
+Zephyr headers) is never handed to it; the proof from the text scan is
+recorded instead. When no preprocessor-safe settings header exists, the -D
+macros are recorded in a synthesized flat header. With `--dep-wolfssl auto`
+the wolfSSL dependency follows that proof.
+
 Usage:
   zephyr_sbom.py --name NAME --compdb build/compile_commands.json \\
                  --root MODULE [--user-settings HEADER] [options]
@@ -42,6 +53,10 @@ SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 DEFAULT_DRIVER = os.path.join(os.path.dirname(SCRIPT_DIR), "sbom-driver")
 sys.path.insert(0, SCRIPT_DIR)
 from included_sources import _compiler_index  # noqa: E402
+from config_scan import (  # noqa: E402
+    DEFAULT_SETTINGS_HEADERS, ScanError, dep_on, dump_on, flag_on,
+    is_system_include, macro_on, read_text, settings_file_defines,
+    settings_header_ok)
 
 SRC_EXTS = ('.c', '.cc', '.cpp', '.cxx', '.s', '.asm')
 _ARG_OPTS = ('-D', '-U', '-I', '-iquote', '-isystem', '-idirafter',
@@ -269,6 +284,117 @@ def capture_user_settings(entries, settings_h, hostcc=None):
                   if before.get(name) != line)
 
 
+def pulls_zephyr(path):
+    """True when a header includes Zephyr headers the host compiler cannot
+    resolve, so it must not be preprocessed on the host."""
+    text = read_text(path)
+    return ('#include <zephyr/' in text or '#include "zephyr/' in text)
+
+
+def synthesize_options(flags, tls, backend, tls_macros, backend_macros):
+    """A flat #define header carrying the module's -D macros, plus the
+    TLS/backend macros a text scan proved but the compile line does not
+    carry (a CONFIG_ TLS symbol and a nested settings header are not -D
+    flags)."""
+    lines = ['/* macros from the compile commands */', '']
+    defined = set()
+    i = 0
+    while i < len(flags):
+        if flags[i] == '-D' and i + 1 < len(flags):
+            token = flags[i + 1]
+            name, sep, val = token.partition('=')
+            if not sep:
+                val = '1'
+            lines += ['#undef %s' % name, '#define %s %s' % (name, val), '']
+            defined.add(name)
+            i += 2
+        else:
+            i += 1
+    for macros, on in ((tls_macros, tls), (backend_macros, backend)):
+        if not on:
+            continue
+        for name in macros:
+            if name not in defined:
+                lines += ['#undef %s' % name, '#define %s 1' % name, '']
+    return '\n'.join(lines) + '\n'
+
+
+def auto_config(entries, args):
+    """Detect the module's configuration from its compile commands.
+
+    Returns (settings, synth_text, tls, backend): exactly one of settings
+    (a header the host compiler can preprocess) and synth_text (a flat
+    header synthesized from the -D macros) is not None; tls/backend are
+    proven from the -D flags and the forced headers already.
+    """
+    flags = _defines(entries)
+    root = os.path.realpath(args.root)
+    hints = [args.name.upper()]
+    hints += [m.upper() for m in args.tls_macro + args.backend_macro]
+    names = set(args.settings_header)
+
+    includes, forced = [], []
+    for _src, entry in entries:
+        directory = entry.get('directory') or root
+        for opt, arg in _options(entry):
+            if not arg:
+                continue
+            path = (arg if os.path.isabs(arg)
+                    else os.path.normpath(os.path.join(directory, arg)))
+            if opt == '-I':
+                if path not in includes:
+                    includes.append(path)
+            elif opt in ('-include', '-imacros') and os.path.isfile(path):
+                if path not in forced:
+                    forced.append(path)
+
+    tls = any(flag_on(flags, m) for m in args.tls_macro)
+    backend = any(flag_on(flags, m) for m in args.backend_macro)
+
+    def note(path):
+        nonlocal settings
+        if (settings is None and os.path.isfile(path)
+                and settings_header_ok(path, names, hints)
+                and not pulls_zephyr(path)):
+            settings = path
+
+    settings = None
+    for path in forced:
+        text = read_text(path)
+        if any(macro_on(text, m)
+               for m in args.kconfig_tls_macro + args.tls_macro):
+            tls = True
+        if any(macro_on(text, m) for m in args.backend_macro):
+            backend = True
+        for rel in settings_file_defines(text):
+            candidates = [os.path.join(inc, rel) for inc in includes]
+            candidates.append(os.path.join(root, 'zephyr', rel))
+            candidates.append(os.path.join(root, rel))
+            for cand in candidates:
+                note(cand)
+            if settings:
+                break
+        note(path)
+    if settings is None:
+        seen = set()
+        for inc in includes:
+            if inc in seen or is_system_include(inc):
+                continue
+            seen.add(inc)
+            for base in sorted(names | set(DEFAULT_SETTINGS_HEADERS)):
+                note(os.path.join(inc, base))
+                if settings:
+                    break
+            if settings:
+                break
+
+    if settings is not None:
+        return settings, None, tls, backend
+    return None, synthesize_options(flags, tls, backend,
+                                    args.tls_macro, args.backend_macro), \
+        tls, backend
+
+
 def main():
     ap = argparse.ArgumentParser(
         description=__doc__,
@@ -294,6 +420,30 @@ def main():
     ap.add_argument('--options-h', default=None,
                     help='Flat #define header to record as the build '
                          'configuration, instead of --source-only.')
+    ap.add_argument('--auto-config', action='store_true',
+                    help='Detect the configuration from the compile '
+                         'database: scan the forced -include/-imacros '
+                         'headers and the -I directories for a settings '
+                         'header (see the module docstring). Skipped when '
+                         '--user-settings or --options-h is given.')
+    ap.add_argument('--settings-header', action='append', default=[],
+                    help='Settings-header basename to look for with '
+                         '--auto-config (repeatable). Default: '
+                         'user_settings.h, accepted only when its text '
+                         'mentions the product or a --tls-macro/'
+                         '--backend-macro name.')
+    ap.add_argument('--tls-macro', action='append', default=[],
+                    help='Macro that means the module links wolfSSL '
+                         '(repeatable), read from the -D flags, the forced '
+                         'headers and the settings capture.')
+    ap.add_argument('--backend-macro', action='append', default=[],
+                    help='Macro that replaces the wolfSSL dependency with a '
+                         'backend such as curl (repeatable).')
+    ap.add_argument('--kconfig-tls-macro', action='append', default=[],
+                    help='Kconfig TLS symbol such as CONFIG_WOLFMQTT_TLS '
+                         '(repeatable), read from the forced headers such '
+                         'as autoconf.h. When one is on, the --tls-macro '
+                         'names are recorded in the configuration.')
     ap.add_argument('--driver', default=DEFAULT_DRIVER)
     ap.add_argument('--gen-sbom', default=None)
     ap.add_argument('--version', default=None)
@@ -305,7 +455,10 @@ def main():
     ap.add_argument('--copyright-start', default=None)
     ap.add_argument('--license-override', default=None)
     ap.add_argument('--license-text', default=None)
-    ap.add_argument('--dep-wolfssl', default=None)
+    ap.add_argument('--dep-wolfssl', default=None,
+                    help="yes, no, or auto: infer from --tls-macro and "
+                         "--backend-macro against the detected "
+                         "configuration.")
     ap.add_argument('--dep-wolfcrypt', default=None)
     ap.add_argument('--dep-openssl', default=None)
     ap.add_argument('--dep-libcurl', default=None)
@@ -325,14 +478,23 @@ def main():
 
     if args.user_settings and args.options_h:
         sys.exit("ERROR: pass only one of --user-settings and --options-h.")
-    if args.hostcc and not args.user_settings:
-        sys.exit("ERROR: --hostcc only applies to --user-settings.")
+    if args.hostcc and not (args.user_settings or args.auto_config):
+        sys.exit("ERROR: --hostcc only applies to --user-settings and "
+                 "--auto-config.")
     for path, what in ((args.compdb, 'compilation database'),
                        (args.user_settings, '--user-settings')):
         if path and not os.path.isfile(path):
             sys.exit(f"ERROR: {what} not found: {path}")
+    infer = args.dep_wolfssl == 'auto'
+    if infer and not (args.tls_macro or args.backend_macro
+                      or args.kconfig_tls_macro):
+        sys.exit("ERROR: --dep-wolfssl auto needs --tls-macro, "
+                 "--kconfig-tls-macro and/or --backend-macro to infer "
+                 "from.")
 
-    settings = None
+    settings = None       # captured macro lines for the --options-h handoff
+    synth_text = None     # synthesized flat header (auto-config)
+    dep_wolfssl = args.dep_wolfssl
     try:
         name = args.module_name or module_name(args.root)
         entries, outside = compdb_entries(args.compdb, args.root, name,
@@ -346,7 +508,40 @@ def main():
         if args.user_settings:
             settings = capture_user_settings(entries, args.user_settings,
                                              args.hostcc)
-    except ParseError as e:
+            if infer:
+                flags = _defines(entries)
+                tls = any(flag_on(flags, m) for m in args.tls_macro)
+                backend = any(flag_on(flags, m) for m in args.backend_macro)
+                diff = '\n'.join(settings)
+                tls = tls or any(dump_on(diff, m) for m in args.tls_macro)
+                backend = backend or any(dump_on(diff, m)
+                                         for m in args.backend_macro)
+                dep_wolfssl = dep_on(tls, backend)
+        elif args.auto_config and not args.options_h:
+            # --options-h replaces detection: the caller's header is the
+            # configuration, exactly as with --user-settings.
+            detected, synth_text, tls, backend = auto_config(entries, args)
+            if detected is not None:
+                hostcc = (args.hostcc or os.environ.get('HOSTCC') or 'cc')
+                settings = capture_user_settings(entries, detected, hostcc)
+                if infer:
+                    diff = '\n'.join(settings)
+                    tls = tls or any(dump_on(diff, m)
+                                     for m in args.tls_macro)
+                    backend = backend or any(dump_on(diff, m)
+                                             for m in args.backend_macro)
+            if infer:
+                dep_wolfssl = dep_on(tls, backend)
+        elif args.options_h and infer:
+            # The generator records only this header, so the dependency
+            # follows the header: a -D on the compile line that the header
+            # lacks adds no component.
+            text = read_text(args.options_h)
+            tls = any(macro_on(text, m)
+                      for m in args.tls_macro + args.kconfig_tls_macro)
+            backend = any(macro_on(text, m) for m in args.backend_macro)
+            dep_wolfssl = dep_on(tls, backend)
+    except (ParseError, ScanError) as e:
         sys.exit(f"ERROR: {e}")
     if outside:
         sys.stderr.write(
@@ -364,6 +559,12 @@ def main():
             print(f"\n# {len(settings)} macros from {args.user_settings}")
             for line in settings:
                 print(f"  {line}")
+        if synth_text is not None:
+            print("\n# synthesized configuration")
+            for line in synth_text.splitlines():
+                print(f"  {line}")
+        if infer:
+            print(f"\n# inferred --dep-wolfssl {dep_wolfssl}")
         return
 
     tmps = []
@@ -383,12 +584,15 @@ def main():
 
         cmd = [args.driver, '--srcs-file', srcs_out, '--name', args.name,
                '--root', args.root]
-        if settings is not None:
+        if settings is not None or synth_text is not None:
             fd, opts = tempfile.mkstemp(
                 prefix='wolfssl-compliance-tooling-zephyr-defs-', suffix='.h')
             tmps.append(opts)
             with os.fdopen(fd, 'w') as f:
-                f.write('\n'.join(settings) + '\n')
+                if settings is not None:
+                    f.write('\n'.join(settings) + '\n')
+                else:
+                    f.write(synth_text)
             cmd += ['--options-h', opts]
         elif args.options_h:
             cmd += ['--options-h', args.options_h]
@@ -403,7 +607,7 @@ def main():
                           ('--copyright-start', args.copyright_start),
                           ('--license-override', args.license_override),
                           ('--license-text', args.license_text),
-                          ('--dep-wolfssl', args.dep_wolfssl),
+                          ('--dep-wolfssl', dep_wolfssl),
                           ('--dep-wolfcrypt', args.dep_wolfcrypt),
                           ('--dep-openssl', args.dep_openssl),
                           ('--dep-libcurl', args.dep_libcurl),
@@ -418,6 +622,7 @@ def main():
             cmd += ['--dep-version', dv]
 
         kind = ("user-settings" if settings is not None
+                else "synthesized" if synth_text is not None
                 else "options-h" if args.options_h else "source-inventory")
         print(f"Zephyr module SBOM: {len(srcs)} sources ({kind})")
         try:
