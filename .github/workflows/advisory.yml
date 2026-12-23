@@ -225,9 +225,16 @@ jobs:
           import hashlib, json, os, pathlib, sys
           root = pathlib.Path(os.environ['RUNNER_TEMP']) / 'publish' / '.well-known' / 'csaf'
           index = [ln for ln in (root / 'index.txt').read_text().splitlines() if ln]
-          docs = sorted(p for p in root.glob('*/*/*.json'))
+          # name.cdx.json sits beside each CSAF document and is not in
+          # index.txt (csaf-fetch --vex derives the path), so exclude it
+          # from the count the way csaf-verify does.
+          docs = sorted(p for p in root.glob('*/*/*.json')
+                        if not p.name.endswith('.cdx.json'))
+          vex = sorted(p for p in root.glob('*/*/*.cdx.json'))
           if len(index) != len(docs):
               sys.exit(f'ERROR: index has {len(index)} lines, disk has {len(docs)} json files')
+          if len(vex) != len(docs):
+              sys.exit(f'ERROR: {len(docs)} indexed documents but {len(vex)} .cdx.json VEX files on disk')
           for rel in index:
               dest = root / rel
               if not dest.is_file():
