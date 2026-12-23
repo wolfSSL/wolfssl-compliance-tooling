@@ -58,6 +58,12 @@ _ADVISORY_ID_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9._-]*$')
 # only a label. Other ids (a CVE id, wolfSSL-SA-5.9.1) are not release bundles.
 _RELEASE_BUNDLE_RE = re.compile(
     r'^wolfssl-([0-9]+\.[0-9]+(?:\.[0-9]+)?)$')
+# Case-insensitive twin of _RELEASE_BUNDLE_RE, used only to reject near
+# misses loudly. wolfSSL-5.9.4 is a typo of the canonical wolfssl-5.9.4, not
+# a different id: reading it as "not a bundle" would skip pin enforcement
+# with no error and no warning.
+_RELEASE_BUNDLE_NEARMISS_RE = re.compile(
+    r'^wolfssl-([0-9]+\.[0-9]+(?:\.[0-9]+)?)$', re.IGNORECASE)
 
 
 def _validate_path_id(value, kind, pattern):
@@ -71,9 +77,27 @@ def _validate_path_id(value, kind, pattern):
 
 
 def release_version_from_id(advisory_id):
-    """Return the version for a wolfssl-<version> bundle id, else None."""
-    match = _RELEASE_BUNDLE_RE.fullmatch(advisory_id or '')
-    return match.group(1) if match else None
+    """Return the version for a wolfssl-<version> bundle id, else None.
+
+    An id that matches the bundle shape only up to case (wolfSSL-5.9.4)
+    is an error, not a None: every caller treats None as "not a release
+    bundle" and skips pin enforcement, so a one-character capitalisation
+    difference would silently turn the check off. Reject the near miss
+    here so no caller can fail open, and keep one canonical spelling
+    per release in the generated filenames and the CSAF self URL.
+    """
+    if advisory_id:
+        match = _RELEASE_BUNDLE_RE.fullmatch(advisory_id)
+        if match:
+            return match.group(1)
+        near = _RELEASE_BUNDLE_NEARMISS_RE.fullmatch(advisory_id)
+        if near:
+            sys.exit(
+                f'ERROR: {advisory_id!r} is not the canonical release-bundle '
+                f'spelling. The id selects the pin file, so use '
+                f'wolfssl-{near.group(1)} (all lower case). A mixed-case '
+                'wolfSSL- id would skip release pin enforcement.')
+    return None
 
 
 def _load_completeness():

@@ -774,6 +774,35 @@ class TestCliBehaviour(unittest.TestCase):
             self.assertIn('CVE-2026-5778.json', r.stderr)
             self.assertFalse(os.path.exists(csaf))
 
+    def test_release_pin_rejects_mixed_case_bundle_id(self):
+        # wolfSSL-5.9.4 is a near miss of the canonical wolfssl-5.9.4. It
+        # must fail loudly, not read as "not a bundle" and skip the pin.
+        with tempfile.TemporaryDirectory() as d:
+            csaf = os.path.join(d, 'out.csaf.json')
+            r = self._run([
+                '--cve-record', str(TESTDATA / 'CVE-2026-5501.json'),
+                '--vex-overlay', str(EXAMPLE_OVERLAY),
+                '--advisory-id', 'wolfSSL-9.9.9',
+                '--releases-root', os.path.join(d, 'releases'),
+                '--csaf-out', csaf])
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('canonical release-bundle spelling', r.stderr)
+            self.assertIn('wolfssl-9.9.9', r.stderr)
+            self.assertFalse(os.path.exists(csaf))
+
+    def test_release_pin_rejects_upper_case_bundle_id(self):
+        with tempfile.TemporaryDirectory() as d:
+            csaf = os.path.join(d, 'out.csaf.json')
+            r = self._run([
+                '--cve-record', str(TESTDATA / 'CVE-2026-5501.json'),
+                '--vex-overlay', str(EXAMPLE_OVERLAY),
+                '--advisory-id', 'WOLFSSL-9.9.9',
+                '--releases-root', os.path.join(d, 'releases'),
+                '--csaf-out', csaf])
+            self.assertNotEqual(r.returncode, 0)
+            self.assertIn('canonical release-bundle spelling', r.stderr)
+            self.assertFalse(os.path.exists(csaf))
+
     def test_release_bundle_missing_pin_fails(self):
         with tempfile.TemporaryDirectory() as d:
             csaf = os.path.join(d, 'out.csaf.json')
