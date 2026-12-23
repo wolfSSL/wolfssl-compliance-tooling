@@ -14,6 +14,14 @@ and, at the distribution root:
   * `changes.csv` ("path",iso-timestamp, newest first),
   * `openpgp-key.asc` (the public signing key).
 
+For every document that has a CycloneDX VEX sibling (`<stem>.cdx.json`
+beside `<stem>.csaf.json` in the docs directory) it also publishes that
+file under the canonical CSAF name (`name.json` -> `name.cdx.json`, the
+path csaf-fetch --vex derives). The VEX file is hashed and signed like
+the document but is not listed in index.txt. When a document is
+republished with `--keep` but its source sibling is missing, the
+previous VEX file and its sidecars are removed from the tree.
+
 This tool takes the `advisories/out/` directory and lays out a ready-to-host
 `.well-known/csaf/<tlp>/<year>/` tree. Signing has two paths. `--gpg-key` runs
 `gpg --armor --detach-sign` with a key that stays in the gpg keyring (the same
@@ -244,6 +252,19 @@ def _listed_fingerprint(csaf_root):
     return None
 
 
+def vex_rel(csaf_rel):
+    """The tree path of the CycloneDX VEX sibling of a CSAF document.
+
+    Contract with csaf-fetch.vex_rel: name.json -> name.cdx.json beside
+    the document, derived from the CSAF path, never listed in index.txt.
+    Keep the two in sync. csaf-fetch raises FetchError here; this tool
+    raises ValueError so a bad path can never become csaf_root / None.
+    """
+    if not csaf_rel.endswith('.json') or csaf_rel.endswith('.cdx.json'):
+        raise ValueError(f'not a CSAF document path: {csaf_rel}')
+    return csaf_rel[:-len('.json')] + '.cdx.json'
+
+
 def _planned_document(doc, tlp, timestamp, used_names):
     """Return the index path for one document. Refuse two ids that share a name."""
     tracking_id = doc['document']['tracking']['id']
@@ -328,6 +349,24 @@ def _clear_signature(path):
         asc.unlink()
 
 
+def _drop_stale_vex(vex_dest):
+    """Remove a previous run's VEX file and its sidecars from the tree.
+
+    --keep does not reset the tree. When a document is rewritten without a
+    .cdx.json sibling, a previous run's VEX file (and its hashes and .asc)
+    would sit beside the new bytes, serving a VEX for a previous version of
+    the advisory. Returns True when a file was removed.
+    """
+    if not vex_dest.is_file():
+        return False
+    vex_dest.unlink()
+    for suffix in ('.sha256', '.sha512', '.asc'):
+        side = vex_dest.with_name(vex_dest.name + suffix)
+        if side.is_file():
+            side.unlink()
+    return True
+
+
 def _drop_unindexed(csaf_root, indexed):
     """Remove a TLP document that is not in the index, and its sidecars."""
     for tlp in ('white', 'green', 'amber', 'red'):
@@ -353,7 +392,9 @@ def main():
     p = argparse.ArgumentParser(description=__doc__,
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--docs-dir', default='advisories/out',
-                   help='Directory holding generated *.csaf.json documents.')
+                   help='Directory holding generated *.csaf.json documents '
+                        'and, beside each, its optional *.cdx.json VEX '
+                        'sibling.')
     p.add_argument('--out-root', default='advisories/publish',
                    help='Distribution root; the .well-known/csaf tree is built here.')
     p.add_argument('--base-url',
@@ -410,11 +451,11 @@ def main():
     for src in csaf_docs:
         doc = json.loads(src.read_text())
         rel = _planned_document(doc, args.tlp, timestamp, used_names)
-        planned.append((doc, rel))
+        planned.append((src, doc, rel))
 
     if args.keep:
         missing = _missing_prior_files(
-            csaf_root, prior_index, [rel for _doc, rel in planned])
+            csaf_root, prior_index, [rel for _src, _doc, rel in planned])
         if missing:
             sys.exit(
                 'ERROR: --keep index lists files that are not in the tree: '
@@ -452,7 +493,10 @@ def main():
     changes_rows = []
     publisher = None
 
-    for doc, rel in planned:
+    vex_copied = []
+    vex_missing = []
+    vex_dropped = []
+    for src, doc, rel in planned:
         publisher = publisher or doc['document']['publisher']
         dest = csaf_root / rel
         dest.parent.mkdir(parents=True, exist_ok=True)
@@ -470,9 +514,38 @@ def main():
         else:
             _clear_signature(dest)
 
+        # The VEX sibling. gen-advisory writes <stem>.cdx.json beside each
+        # <stem>.csaf.json in the docs directory; copy the bytes unchanged
+        # (the generated timestamp is already pinned) to the tree under the
+        # canonical CSAF name. csaf-fetch --vex derives that path from the
+        # CSAF document, so it is not listed in index.txt.
+        vex_src = src.with_name(src.name[:-len('.csaf.json')] + '.cdx.json')
+        if vex_src.is_file():
+            vex_dest = csaf_root / vex_rel(rel)
+            vex_dest.write_bytes(vex_src.read_bytes())
+            _sha_files(vex_dest)
+            if signer is not None:
+                signer(vex_dest)
+            else:
+                _clear_signature(vex_dest)
+            vex_copied.append(rel)
+        else:
+            if _drop_stale_vex(csaf_root / vex_rel(rel)):
+                vex_dropped.append(rel)
+            vex_missing.append(rel)
+
         index_lines.append(rel)
         released = doc['document']['tracking'].get('current_release_date', timestamp)
         changes_rows.append((rel, released))
+
+    if vex_missing:
+        stale = (' (the stale copies from a previous run were removed)'
+                 if vex_dropped else '')
+        print(f'WARNING: no .cdx.json VEX sibling in {docs_dir} for '
+              + ', '.join(vex_missing)
+              + '. The tree has no VEX file for those documents' + stale
+              + ' and a csaf-fetch --vex check will fail on them.',
+              file=sys.stderr)
 
     if args.keep:
         index_lines, changes_rows = _merge_kept(
@@ -501,7 +574,8 @@ def main():
         _clear_signature(md_path)
 
     signed = 'signed' if signer is not None else 'UNSIGNED'
-    print(f'Published {len(csaf_docs)} CSAF document(s) [{signed}] to {csaf_root}')
+    print(f'Published {len(csaf_docs)} CSAF document(s) and {len(vex_copied)} '
+          f'VEX file(s) [{signed}] to {csaf_root}')
     if fingerprint:
         print(f'Signing key fingerprint: {fingerprint}')
 
