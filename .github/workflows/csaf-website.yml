@@ -39,10 +39,13 @@ jobs:
           python3 central/csaf-verify \
             --root "${RUNNER_TEMP}/csaf"
 
-      # csaf-publish copies *.csaf.json only, so the live tree has no
-      # name.cdx.json yet. The monthly run does not ask for those files.
-      # Turn this input on after the publisher lands:
-      # https://github.com/wolfSSL/wolfssl-compliance-tooling/issues/59
+      # csaf-publish copies each <stem>.cdx.json VEX sibling from the docs
+      # directory beside its CSAF document, so newly published documents
+      # carry a name.cdx.json.
+      # NOTE: documents published before the publisher change have no VEX
+      # sibling in the live tree; they need a republish before this check
+      # can pass. Keep this step opt-in until the republish lands, then make
+      # it unconditional. https://github.com/wolfSSL/wolfssl-compliance-tooling/issues/59
       - name: Check VEX files
         if: ${{ always() && inputs.vex }}
         run: |
