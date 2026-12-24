@@ -171,9 +171,11 @@ wolfssl-compliance-tooling/
 │   ├── sbom-driver         (thin shell wrapper)
 │   ├── validate_sbom.py    (structural validator; --name-prefix)
 │   ├── frontends/
-│   │   ├── compdb_sbom.py  (compile_commands.json extractor)
+│   │   ├── compdb_sbom.py  (compile_commands.json extractor; --auto-settings)
+│   │   ├── config_scan.py  (shared settings-header/macro scan mechanics)
+│   │   ├── header_sbom.py  (VS .vcxproj + Arduino options-header routes)
 │   │   ├── iar_sbom.py     (IAR .ewp extractor)
-│   │   └── zephyr_sbom.py  (Zephyr module extractor)
+│   │   └── zephyr_sbom.py  (Zephyr module extractor; --auto-config)
 │   ├── build/
 │   │   ├── sbom.mk         (plain-Make fragment)
 │   │   └── sbom.cmake      (CMake: wolfssl_compliance_tooling_add_sbom())

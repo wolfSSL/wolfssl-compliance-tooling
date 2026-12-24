@@ -246,5 +246,261 @@ class TestRootFilter(CompdbCase):
         self.assertNotIn("app.c", out.getvalue())
 
 
+class TestAutoSettings(CompdbCase):
+    """The port-detection route: --auto-settings finds the build's
+    settings header in the database, and --dep-wolfssl auto infers the
+    dependency from the captured configuration. Ported from the stub
+    compile-database scenarios the wolfMQTT workflow ran against
+    scripts/sbom-port.sh."""
+
+    def setUp(self):
+        super().setUp()
+        # A host-compiler stand-in: it ignores its arguments and prints
+        # a fixed '-dM -E' dump, so inference is deterministic.
+        self.hostcc = self.make_hostcc(
+            "#define ENABLE_MQTT_TLS 1\n")
+
+    def make_hostcc(self, dump):
+        path = os.path.join(self.d, "hostcc")
+        with open(path, "w") as f:
+            f.write("#!/bin/sh\ncat <<'EOF'\n%sEOF\n" % dump)
+        os.chmod(path, 0o755)
+        return path
+
+    def write(self, rel, text):
+        path = os.path.join(self.d, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "w") as f:
+            f.write(text)
+        return path
+
+    def run_port(self, *extra):
+        return self.run_compdb("--name", "wolfmqtt", "--hostcc", self.hostcc,
+                               *extra)
+
+    def driver_pair(self, flag):
+        argv = self.driver_argv()
+        return argv[argv.index(flag) + 1] if flag in argv else None
+
+    def test_esp_idf_settings_header_and_include_order(self):
+        # user_settings.h includes <sdkconfig.h>; the -I directories must
+        # reach the driver in the order the compile commands list them so
+        # the capture resolves sdkconfig.h the same way the build did.
+        self.write("cfg/sdkconfig.h", "#define CONFIG_FROM_SDKCONFIG 1\n")
+        self.write("idfinc/user_settings.h",
+                   "#include <sdkconfig.h>\n"
+                   "#define ENABLE_MQTT_TLS\n")
+        self.write_db([("a.c", ["-Icfg", "-Iidfinc"])])
+        r = self.run_port("--auto-settings", "--tls-macro", "ENABLE_MQTT_TLS",
+                          "--dep-wolfssl", "auto")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        settings = self.driver_pair("--settings-h")
+        self.assertEqual(os.path.join(self.d, "idfinc", "user_settings.h"),
+                         settings)
+        argv = self.driver_argv()
+        incs = [argv[i + 1] for i, a in enumerate(argv)
+                if a == "--include-dir"]
+        self.assertEqual([os.path.join(self.d, "cfg"),
+                          os.path.join(self.d, "idfinc")], incs)
+        self.assertEqual("yes", self.driver_pair("--dep-wolfssl"))
+
+    def test_curl_backend_keeps_its_own_library(self):
+        # -D tokens only, no settings header anywhere: the backend macro
+        # cancels the TLS macro for the dependency.
+        self.write_db([("a.c", ["-DENABLE_MQTT_TLS", "-DENABLE_MQTT_CURL"])])
+        r = self.run_port("--auto-settings", "--tls-macro",
+                          "ENABLE_MQTT_TLS", "--backend-macro",
+                          "ENABLE_MQTT_CURL", "--dep-wolfssl", "auto")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNone(self.driver_pair("--settings-h"))
+        self.assertEqual("no", self.driver_pair("--dep-wolfssl"))
+
+    def test_later_undef_cancels_the_tls_macro(self):
+        self.write_db([("a.c", ["-DENABLE_MQTT_TLS",
+                                "-UENABLE_MQTT_TLS"])])
+        r = self.run_port("--auto-settings", "--tls-macro",
+                          "ENABLE_MQTT_TLS", "--dep-wolfssl", "auto")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual("no", self.driver_pair("--dep-wolfssl"))
+
+    def test_define_to_zero_is_off(self):
+        self.write_db([("a.c", ["-DENABLE_MQTT_TLS=0"])])
+        r = self.run_port("--auto-settings", "--tls-macro",
+                          "ENABLE_MQTT_TLS", "--dep-wolfssl", "auto")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual("no", self.driver_pair("--dep-wolfssl"))
+
+    def test_inactive_define_in_settings_header_is_not_captured(self):
+        # The header carries the macro under an inactive #if; a real
+        # preprocessor does not see it, and the stub hostcc prints the
+        # dump a correct preprocessor would produce.
+        self.write("gated/user_settings.h",
+                   "#if 0\n#define ENABLE_MQTT_TLS\n#endif\n"
+                   "#define WOLFMQTT_GATED 1\n")
+        self.hostcc = self.make_hostcc("#define WOLFMQTT_GATED 1\n")
+        self.write_db([("a.c", ["-Igated"])])
+        r = self.run_port("--auto-settings", "--tls-macro",
+                          "ENABLE_MQTT_TLS", "--dep-wolfssl", "auto")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.driver_pair("--settings-h").endswith(
+            os.path.join("gated", "user_settings.h")))
+        self.assertEqual("no", self.driver_pair("--dep-wolfssl"))
+
+    def test_default_header_without_a_hint_is_not_picked(self):
+        # A user_settings.h that mentions neither the product nor any
+        # configuration macro belongs to another library.
+        self.write("other/user_settings.h", "#define OTHER_LIB 1\n")
+        self.write_db([("a.c", ["-Iother"])])
+        r = self.run_port("--auto-settings")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIsNone(self.driver_pair("--settings-h"))
+
+    def test_named_header_is_accepted_without_a_hint(self):
+        self.write("inc/custom-conf.h", "/* nothing relevant */\n")
+        self.write_db([("a.c", ["-Iinc"])])
+        r = self.run_port("--auto-settings", "--settings-header",
+                          "custom-conf.h")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(self.driver_pair("--settings-h").endswith(
+            os.path.join("inc", "custom-conf.h")))
+
+    def test_named_settings_h_wins_over_detection(self):
+        # A caller-named --settings-h stays the configuration: with
+        # --auto-settings on, detection must neither replace it nor
+        # blank it when it finds candidates of its own.
+        named = self.write("named/user_settings.h",
+                           "#define ENABLE_MQTT_TLS\n")
+        self.write("inc/user_settings.h", "#define WOLFMQTT_PORT 1\n")
+        self.write_db([("a.c", ["-Iinc", "-Inamed"])])
+        r = self.run_port("--auto-settings", "--settings-h", named,
+                          "--tls-macro", "ENABLE_MQTT_TLS",
+                          "--dep-wolfssl", "auto")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(named, self.driver_pair("--settings-h"))
+
+    def test_forced_header_wins_over_include_directories(self):
+        forced = self.write("build/autoconf.h", "#define WOLFMQTT_CONF 1\n")
+        self.write("inc/user_settings.h",
+                   "#define WOLFMQTT_OTHER_SETTINGS 1\n")
+        self.write_db([("a.c", ["-imacros", forced, "-Iinc"])])
+        r = self.run_port("--auto-settings", "--settings-header",
+                          "autoconf.h")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(forced, self.driver_pair("--settings-h"))
+
+    def test_system_include_directories_are_not_forwarded(self):
+        self.write_db([("a.c", ["-I/usr/include", "-I."])])
+        r = self.run_port("--auto-settings")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        argv = self.driver_argv()
+        incs = [argv[i + 1] for i, a in enumerate(argv)
+                if a == "--include-dir"]
+        self.assertNotIn("/usr/include", incs)
+
+    def test_options_h_route_infers_from_the_header_text(self):
+        # The generator records only the options header, so a -D the
+        # header lacks adds no component (the old workflow's
+        # 'options header ignores -D' scenario).
+        opts = self.write("plain-options.h",
+                          "#define WOLFMQTT_FROM_OPTIONS 1\n")
+        self.write_db([("a.c", ["-DENABLE_MQTT_TLS"])])
+        r = self.run_port("--options-h", opts, "--tls-macro",
+                          "ENABLE_MQTT_TLS", "--dep-wolfssl", "auto")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual("no", self.driver_pair("--dep-wolfssl"))
+
+    def test_print_only_reports_detection(self):
+        self.write("inc/user_settings.h", "#define WOLFMQTT_PORT 1\n")
+        self.write_db([("a.c", ["-Iinc"])])
+        r = self.run_port("--auto-settings", "--print-only")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("[settings]", r.stdout)
+        self.assertIn("user_settings.h", r.stdout)
+
+    def test_auto_dep_without_a_macro_fails(self):
+        self.write_db([("a.c", [])])
+        r = self.run_port("--dep-wolfssl", "auto")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--tls-macro", r.stderr)
+
+    def test_database_includes_are_not_forwarded_without_auto_settings(self):
+        # A caller that names its own header keeps exactly the capture it
+        # asked for: the database's -I directories ride along only with
+        # --auto-settings, so an existing caller cannot get a different
+        # SBOM from them.
+        self.write("inc/user_settings.h", "#define ENABLE_MQTT_TLS\n")
+        self.write_db([("a.c", ["-Iinc"])])
+        r = self.run_port("--settings-h",
+                          os.path.join(self.d, "inc", "user_settings.h"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("--include-dir", self.driver_argv())
+
+    def test_auto_settings_without_header_or_macro_fails(self):
+        # Neither a header nor any named macro: the dependency is
+        # unknown, and recording 'no' would say the build has TLS off.
+        self.write_db([("a.c", ["-Iinc"])])
+        r = self.run_port("--auto-settings", "--tls-macro",
+                          "ENABLE_MQTT_TLS", "--dep-wolfssl", "auto")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--dep-wolfssl yes or no", r.stderr)
+
+    def test_backend_macro_only_defaults_to_yes(self):
+        # A frontend with no TLS criterion (wolfHSM links wolfCrypt
+        # unless a backend replaces it): the module links wolfSSL by
+        # default, and only the backend on turns the dependency off.
+        self.write_db([("a.c", [])])
+        r = self.run_port("--auto-settings", "--backend-macro",
+                          "ENABLE_MQTT_CURL", "--dep-wolfssl", "auto")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual("yes", self.driver_pair("--dep-wolfssl"))
+        self.write_db([("a.c", ["-DENABLE_MQTT_CURL"])])
+        r = self.run_port("--auto-settings", "--backend-macro",
+                          "ENABLE_MQTT_CURL", "--dep-wolfssl", "auto")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual("no", self.driver_pair("--dep-wolfssl"))
+
+    def test_forced_headers_ride_with_the_capture(self):
+        # A settings header's #ifdef CONFIG_... blocks take the wrong
+        # branch when the build's -imacros autoconf.h is missing, so the
+        # forced headers reach both the inference and the driver.
+        autoconf = self.write("build/autoconf.h", "#define CONFIG_GATE 1\n")
+        self.write("inc/user_settings.h",
+                   "#ifdef CONFIG_GATE\n"
+                   "#define ENABLE_MQTT_TLS\n"
+                   "#endif\n")
+        rec = os.path.join(self.d, "hostcc-argv")
+        hostcc = os.path.join(self.d, "hostcc-rec")
+        with open(hostcc, "w") as f:
+            f.write("#!/bin/sh\n"
+                    "printf '%s\\n' \"$@\" > " + rec + "\n"
+                    "echo '#define ENABLE_MQTT_TLS 1'\n")
+        os.chmod(hostcc, 0o755)
+        self.write_db([("a.c", ["-imacros", autoconf, "-Iinc"])])
+        r = self.run_compdb("--name", "t", "--hostcc", hostcc,
+                            "--auto-settings", "--tls-macro",
+                            "ENABLE_MQTT_TLS", "--dep-wolfssl", "auto")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(rec) as f:
+            cap = f.read()
+        self.assertIn("-imacros", cap)
+        self.assertIn(autoconf, cap)
+        argv = self.driver_argv()
+        self.assertIn("--imacros", argv)
+        self.assertEqual(autoconf, argv[argv.index("--imacros") + 1])
+
+    def test_failing_hostcc_reports_the_flag(self):
+        bad = os.path.join(self.d, "hostcc-bad")
+        with open(bad, "w") as f:
+            f.write("#!/bin/sh\nexit 1\n")
+        os.chmod(bad, 0o755)
+        self.write("inc/user_settings.h", "#define WOLFMQTT_PORT 1\n")
+        self.write_db([("a.c", ["-Iinc"])])
+        r = self.run_compdb("--name", "wolfmqtt", "--auto-settings",
+                            "--hostcc", bad, "--tls-macro", "ENABLE_MQTT_TLS",
+                            "--dep-wolfssl", "auto")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--hostcc", r.stderr)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

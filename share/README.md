@@ -24,6 +24,8 @@ Add `--check` to find drift, including lost executable bits, without a copy.
 | `frontends/iar_sbom.py` | Extractor for an IAR Embedded Workbench `.ewp`. |
 | `frontends/included_sources.py` | Finds the source files a compile command compiles in through `#include` (`compdb_sbom.py --included-sources`). |
 | `frontends/zephyr_sbom.py` | Zephyr module, from a west build's `compile_commands.json`. |
+| `frontends/header_sbom.py` | Extractor for builds with no compile database: a VS `.vcxproj` or an Arduino-style options header. |
+| `frontends/config_scan.py` | Shared scan mechanics for the frontends' port detection (`--auto-settings`, `--auto-config`). |
 | `build/sbom.mk` | Shared plain-Make fragment and `wolfssl_compliance_tooling_sbom_rule` macro. |
 | `build/sbom.cmake` | Shared CMake helper: `wolfssl_compliance_tooling_add_sbom()`. |
 | `build/sbom-with-sde.cmake` | Runs the driver with `SOURCE_DATE_EPOCH`, after the `STAGE_TARGET` install. |
@@ -63,6 +65,12 @@ Config (choose one):
   takes `SBOM_USER_SETTINGS`, `SBOM_USER_SETTINGS_INCLUDES` and
   `SBOM_USER_SETTINGS_DEFINES`.
 - `--source-only`: no build-config macros (for example a Kconfig-driven build).
+
+`--imacros PATH` (repeatable) adds a forced include header -- a build's
+`-imacros`/`-include` file, such as a Kconfig-generated `autoconf.h` -- to
+the capture, so a settings header's `#ifdef CONFIG_*` blocks take the same
+branch they take in the real build. The frontends pass the forced headers
+they found.
 
 A product that shares one `user_settings.h` with wolfSSL captures wolfSSL's
 macros along with its own. Pass `--macro-prefix PREFIX` (repeatable; Make and
@@ -119,6 +127,32 @@ you pass `--no-scrub`.
 
 The shared driver is product-neutral and calls the `gen-sbom` file in the same
 directory. Pass `--gen-sbom` only when you want to override that copy.
+
+## Port detection
+
+The frontends can find a port's configuration instead of being told:
+
+- `compdb_sbom.py --auto-settings`: finds the port's settings header among
+  the build's `-I` directories and forced headers, and captures it with the
+  forced headers' `--imacros`. A build whose database names neither a
+  settings header nor any `--tls-macro`/`--backend-macro` define fails, so a
+  guessed dependency is never recorded silently.
+- `zephyr_sbom.py --auto-config`: resolves the module's Kconfig
+  `CONFIG_<MODULE>_SETTINGS_FILE` symbol and accepts the first candidate
+  that looks like a settings header. Where the capture cannot settle a
+  macro (a Kconfig symbol, or a header that pulls Zephyr's own headers),
+  the proof comes from the build's text; a header the host compiler can
+  preprocess is settled by the capture.
+- `--dep-wolfssl auto` (compdb and zephyr frontends): infers the dependency
+  from the captured macros instead of requiring an explicit `yes`/`no`.
+- `header_sbom.py --vcxproj` / `--options-h`: runs the capture for builds
+  with no compile database -- a VS project (skipping `ExcludedFromBuild`
+  sources, resolving `$(ProjectDir)` and `$(ProjectName)`), or an
+  Arduino-style flat options header.
+
+The scan never changes a build the frontend was already given: without
+`--auto-settings`, `compdb_sbom.py` forwards exactly the capture inputs the
+database names.
 
 ## The manifest contract
 

@@ -361,6 +361,29 @@ def unit_tests():
                            cwd=d, capture_output=True, text=True, env=env)
         check(r.returncode == 0 and "no -D flags" in r.stderr,
               "a bare -D with no define still warns\n" + r.stderr)
+        # -U tokens are kept in CFLAGS order: a later -U cancels an
+        # earlier -D in the capture, exactly as in the build.
+        defs, _incs = drv.parse_cflags(
+            ["-DFOO", "-UFOO", "-DBAR=1", "-U", "BAZ"])
+        check(defs == ["-DFOO", "-UFOO", "-DBAR=1", "-UBAZ"],
+              "parse_cflags keeps -D/-U tokens in order")
+        cond = os.path.join(d, "cond.h")
+        with open(cond, "w", encoding="utf-8") as f:
+            f.write("#ifdef SELECT\n#define FROM_HEADER 1\n#endif\n")
+        with open(toks, "w", encoding="utf-8") as f:
+            f.write("-DSELECT\n-USELECT\n")
+        if os.path.isfile(captured):
+            os.remove(captured)
+        r = subprocess.run(base + ["--cflags-file", toks,
+                                   "--settings-h", cond],
+                           cwd=d, capture_output=True, text=True, env=env)
+        text = ""
+        if os.path.isfile(captured):
+            with open(captured, encoding="utf-8") as f:
+                text = f.read()
+        check(r.returncode == 0 and "FROM_HEADER" not in text,
+              "a later -U cancels an earlier -D in the capture\n"
+              + r.stderr)
         r = subprocess.run(base + ["--cflags-file", toks, "--cflags=-DX"],
                            cwd=d, capture_output=True, text=True, env=env)
         check(r.returncode != 0 and "not allowed with" in r.stderr,

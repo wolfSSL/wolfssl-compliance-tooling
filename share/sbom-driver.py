@@ -348,18 +348,23 @@ def load_cflags(cflags_file):
 
 
 def parse_cflags(toks):
-    """Return the -D flags and the -I/-isystem flags of a CFLAGS token list."""
+    """Return the -D/-U flags and the -I/-isystem flags of a CFLAGS token
+    list.
+
+    The -D and -U tokens stay in their CFLAGS order: the host compiler
+    applies them in sequence, so a later -U cancels an earlier -D of the
+    same name, exactly as the build's own compile did."""
     defs, incs = [], []
     i = 0
     while i < len(toks):
         t = toks[i]
-        if t == "-D":
-            # Separated "-D NAME"; a bare "-D" before another flag or at the
-            # end has no name and is skipped.
+        if t in ("-D", "-U"):
+            # Separated "-D NAME"/"-U NAME"; a bare flag before another
+            # flag or at the end has no name and is skipped.
             if i + 1 < len(toks) and not toks[i + 1].startswith("-"):
-                defs.append("-D" + toks[i + 1])
+                defs.append(t + toks[i + 1])
                 i += 1
-        elif t.startswith("-D"):
+        elif t.startswith("-D") or t.startswith("-U"):
             defs.append(t)
         elif t in ("-I", "-isystem", "-include") and i + 1 < len(toks):
             # Separated form: keep -I/-isystem, but never a second -include
@@ -373,15 +378,22 @@ def parse_cflags(toks):
     return defs, incs
 
 
-def capture_macros(hostcc, toks, settings_h="", include_dirs=()):
+def capture_macros(hostcc, toks, settings_h="", include_dirs=(),
+                   imacros=()):
     """Expand a build configuration through the host compiler's -dM -E.
 
     The capture must see BOTH inputs that determine the configuration:
 
-      * the ``-D`` tokens from CFLAGS, which select features
-        (``-DWOLFBOOT_SIGN_ECC256``), and
+      * the ``-D``/``-U`` tokens from CFLAGS, which select features
+        (``-DWOLFBOOT_SIGN_ECC256``), kept in order so a later ``-U``
+        cancels an earlier ``-D`` of the same name as the build did, and
       * the settings header those tokens are interpreted by, reached via
         ``-include``.
+
+    ``imacros`` are the headers the build forces with ``-imacros`` (a
+    generated ``autoconf.h`` and friends): a settings header's
+    ``#ifdef CONFIG_...`` blocks take the wrong branch when they are
+    missing from the capture.
 
     Feeding only one of them yields a confident, well-formed, wrong document.
     With no ``-include``, the compiler reads an empty translation unit and the
@@ -402,6 +414,8 @@ def capture_macros(hostcc, toks, settings_h="", include_dirs=()):
         incs += ["-I", d]
 
     cmd = [hostcc, "-dM", "-E", "-DWOLFSSL_USER_SETTINGS", *incs, *defs]
+    for m in imacros:
+        cmd += ["-imacros", m]
     if settings_h:
         cmd += ["-include", settings_h]
     cmd += ["-x", "c", os.devnull]
@@ -495,6 +509,11 @@ def main():
                      help="Build CFLAGS one token per line, with no quoting "
                           "or escaping. Surrounding whitespace and blank lines "
                           "are dropped. Otherwise the same as --cflags.")
+    ap.add_argument("--imacros", action="append", default=[],
+                    help="A header the build forces with -imacros (a "
+                         "generated autoconf.h and friends), preprocessed "
+                         "before --settings-h. Repeatable; only feeds the "
+                         "--cflags capture.")
     ap.add_argument("--settings-h", default="",
                     help="Settings header -include'd during the CFLAGS "
                          "capture, so macros the header derives from the -D "
@@ -684,7 +703,9 @@ def main():
                 # That is a real configuration when --settings-h is set. With
                 # neither -D flags nor a settings header, warn instead of
                 # recording a silent empty configuration.
-                if not parse_cflags(toks)[0] and not args.settings_h:
+                if (not any(d.startswith("-D")
+                            for d in parse_cflags(toks)[0])
+                        and not args.settings_h):
                     print("WARNING: CFLAGS hold no -D flags and --settings-h "
                           "is unset; the capture has no configuration.",
                           file=sys.stderr)
@@ -696,7 +717,8 @@ def main():
                 defines_text = capture_macros(
                     args.hostcc, toks,
                     settings_h=args.settings_h,
-                    include_dirs=args.include_dir)
+                    include_dirs=args.include_dir,
+                    imacros=args.imacros)
             else:
                 sys.exit("ERROR: pass one of --cflags-file, --cflags, "
                          "--options-h, --user-settings, or --source-only.")

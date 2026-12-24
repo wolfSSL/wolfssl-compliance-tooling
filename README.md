@@ -101,9 +101,17 @@ system it ships) while all of them converge on the same engine.
 | `sbom.am` | Autotools | Stages a private `make install`, discovers the installed library/binary, hashes it; config from `AM_CPPFLAGS`/`config.h`, or `SBOM_USER_SETTINGS`. |
 | `build/sbom.cmake` | CMake | Same shape, called as `wolfssl_compliance_tooling_add_sbom()` with `NAME`/`TARGETS`/`DEFS`. Also adds `install-sbom` and `uninstall-sbom`. |
 | `build/sbom.mk` | Plain Make | Product sets `SBOM_NAME`/`SBOM_SRCS`/`SBOM_CFLAGS` (plus `SBOM_SETTINGS_H` when a `user_settings.h` derives the config), includes the fragment. |
-| `frontends/compdb_sbom.py` | Any `compile_commands.json` | The universal fallback — TI CCS, MPLAB X, Renesas e2studio, or anything wrappable with `bear -- make ...`. |
+| `frontends/compdb_sbom.py` | Any `compile_commands.json` | The universal fallback — TI CCS, MPLAB X, Renesas e2studio, ESP-IDF, QNX, Harmony, STM32Cube, or anything wrappable with `bear -- make ...`. `--auto-settings` finds the build's settings header in the database, and `--dep-wolfssl auto` infers the dependency from the captured configuration. |
 | `frontends/iar_sbom.py` | IAR Embedded Workbench `.ewp` | Parses the project XML directly — there's no build step to hook into. |
-| `frontends/zephyr_sbom.py` | Zephyr module | Reads the module's sources from a west build's `compile_commands.json`, since west owns the actual build. |
+| `frontends/zephyr_sbom.py` | Zephyr module | Reads the module's sources from a west build's `compile_commands.json`, since west owns the actual build. `--auto-config` detects the configuration from the forced headers (`autoconf.h`, Kconfig `*_SETTINGS_FILE` indirection) without a named settings header. |
+| `frontends/header_sbom.py` | Builds with no compile database | Visual Studio (`.vcxproj` ClCompile sources + a settings template) and Arduino-style generated options headers (`--src-glob` sources + a flat `--options-h`). |
+
+The port-detection mechanics shared by `compdb_sbom.py`, `zephyr_sbom.py`
+and `header_sbom.py` live in `frontends/config_scan.py`: finding a
+settings-header candidate, expanding the configuration through the host
+compiler, and reading one macro out of a header's text or a `-dM -E`
+dump. The frontends own the product facts (which macros mean "TLS is on"
+and "a backend replaces wolfSSL"); the scanner owns the mechanics.
 
 ## Products can occupy more than one tier
 
