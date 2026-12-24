@@ -7,8 +7,12 @@ and a source list to the shared driver (sbom-driver):
   * Visual Studio (.sln / .vcxproj). The project XML names the compiled
     sources; the configuration is a settings template (e.g.
     wolfmqtt/vs_settings.h) plus preprocessor flags (--cflags -D_WIN32).
-    `--vcxproj` parses the ClCompile items, and the driver's capture
-    expands the template with the host compiler.
+    `--vcxproj` parses the ClCompile items -- skipping items marked
+    <ExcludedFromBuild>, resolving $(ProjectDir)/$(ProjectName) and
+    rejecting any other unresolved $(...) macro rather than hashing a
+    literal path -- and the driver's capture expands the template with
+    the host compiler. On native Windows the driver runs as Python
+    (the /bin/sh wrapper is not executable there).
 
   * Arduino-style generated options headers. The build writes a flat,
     pre-expanded options header (e.g. wolfmqtt/options.h); the sources are
@@ -53,18 +57,42 @@ SRC_EXTS = ('.c', '.cc', '.cpp', '.cxx', '.s', '.asm')
 
 def vcxproj_srcs(path):
     """The compiled sources a .vcxproj names: every ClCompile item with a
-    source extension, resolved against the project's directory, in document
-    order without duplicates."""
+    source extension that the project does not exclude, resolved against
+    the project's directory, in document order without duplicates.
+
+    $(ProjectDir) and $(ProjectName) resolve against the project file;
+    any other $(...) macro (typically $(SolutionDir)) cannot be resolved
+    from the project alone, so the run stops rather than hash a literal
+    path that was never compiled. An item carrying <ExcludedFromBuild>
+    is dropped: the project does not say which configuration the caller
+    builds, and a source excluded from the built configuration must not
+    enter the source hash."""
     tree = ET.parse(path)
-    base = os.path.dirname(os.path.abspath(path))
-    srcs, seen = [], set()
+    proj = os.path.abspath(path)
+    base = os.path.dirname(proj)
+    stem = os.path.splitext(os.path.basename(proj))[0]
+    unresolved, srcs, seen = [], [], set()
     for item in tree.getroot().iter():
         if not item.tag.endswith('ClCompile'):
             continue
         inc = item.get('Include')
         if not inc:
             continue
+        excl = item.find('ExcludedFromBuild')
+        if excl is not None and (excl.text or '').strip().lower() == 'true':
+            if excl.get('Condition'):
+                print(f"WARNING: {path}: {inc} is excluded from "
+                      f"{excl.get('Condition')}; dropped from the source "
+                      f"list.", file=sys.stderr)
+            continue
         rel = inc.replace('\\', '/')
+        if '$(' in rel:
+            rel = rel.replace('$(ProjectDir)',
+                              base.replace('\\', '/') + '/')
+            rel = rel.replace('$(ProjectName)', stem)
+        if '$(' in rel:
+            unresolved.append(inc)
+            continue
         if not rel.lower().endswith(SRC_EXTS):
             continue
         full = os.path.normpath(
@@ -72,9 +100,27 @@ def vcxproj_srcs(path):
         if full not in seen:
             seen.add(full)
             srcs.append(full)
+    if unresolved:
+        sys.exit(f"ERROR: {path} names ClCompile sources with "
+                 f"unresolvable macros ({', '.join(unresolved)}); MSBuild "
+                 f"resolves them per solution. Pass the sources with "
+                 f"--srcs-file instead.")
     if not srcs:
         sys.exit(f"ERROR: {path} names no ClCompile source files.")
     return srcs
+
+
+def driver_argv(driver):
+    """The driver invocation for this platform. The default driver is a
+    /bin/sh wrapper, which native Windows cannot execute -- and the Visual
+    Studio route is exactly the one that runs there -- so on Windows run
+    the Python engine the wrapper would pick, with the current
+    interpreter."""
+    if os.name == 'nt':
+        engine = os.path.join(os.path.dirname(driver), 'sbom-driver.py')
+        if os.path.isfile(engine):
+            return [sys.executable, engine]
+    return [driver]
 
 
 def glob_srcs(root, patterns):
@@ -225,7 +271,8 @@ def main():
         tls = any(macro_on(text, m) for m in args.tls_macro)
         backend = any(macro_on(text, m) for m in args.backend_macro)
         if infer:
-            dep_wolfssl = dep_on(tls, backend)
+            dep_wolfssl = dep_on(tls, backend,
+                                 have_tls=bool(args.tls_macro))
         kind = 'options-h'
     else:
         # defs and incs are the normalized capture the inference expands
@@ -246,7 +293,8 @@ def main():
                 sys.exit(f"ERROR: {e}")
             tls = any(dump_on(dump, m) for m in args.tls_macro)
             backend = any(dump_on(dump, m) for m in args.backend_macro)
-            dep_wolfssl = dep_on(tls, backend)
+            dep_wolfssl = dep_on(tls, backend,
+                                 have_tls=bool(args.tls_macro))
         kind = 'settings-h'
 
     if args.print_only:
@@ -265,7 +313,8 @@ def main():
         with os.fdopen(fd, 'w') as f:
             f.write('\n'.join(srcs) + '\n')
 
-        cmd = [args.driver, '--srcs-file', srcs_out, '--name', args.name]
+        cmd = driver_argv(args.driver) + [
+            '--srcs-file', srcs_out, '--name', args.name]
         if args.options_h:
             cmd += ['--options-h', args.options_h]
         else:

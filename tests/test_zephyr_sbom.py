@@ -645,6 +645,93 @@ class TestAutoConfig(_ZephyrTest):
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("inferred --dep-wolfssl yes", r.stdout)
 
+    def test_text_proof_does_not_outvote_the_capture(self):
+        # The header is preprocessable, so the capture settles it: a TLS
+        # define under an inactive #if still matches a text scan, and the
+        # dependency must follow the preprocessed state, not the text.
+        self.write("inc/user_settings.h",
+                   "#if 0\n#define ENABLE_MQTT_TLS\n#endif\n"
+                   "#define WOLFMQTT_GATED 1\n")
+        argv, opts = self.run_auto(
+            ["--auto-config", "--tls-macro", "ENABLE_MQTT_TLS",
+             "--dep-wolfssl", "auto"],
+            flags=["-I", os.path.join(self.mod, "inc")])
+        self.assertIn(("--dep-wolfssl", "no"), list(zip(argv, argv[1:])))
+
+    def test_synthesis_defines_only_the_macros_found(self):
+        # One macro of a group being on must not define the rest of the
+        # group: only ENABLE_MQTT_CURL was proved.
+        argv, opts = self.run_auto(
+            ["--auto-config", "--backend-macro", "ENABLE_MQTT_CURL",
+             "--backend-macro", "ENABLE_MQTT_CURL_SSL", "--dep-wolfssl",
+             "auto"],
+            flags=["-DENABLE_MQTT_CURL"])
+        self.assertIn("#define ENABLE_MQTT_CURL 1", opts)
+        self.assertNotIn("ENABLE_MQTT_CURL_SSL", opts)
+        self.assertIn(("--dep-wolfssl", "no"), list(zip(argv, argv[1:])))
+
+    def test_module_kconfig_symbol_accepts_any_basename(self):
+        # CONFIG_<MODULE>_SETTINGS_FILE names this module's header
+        # whatever it is called: no basename or hint check.
+        autoconf = os.path.join(self.build, "autoconf.h")
+        with open(autoconf, "w") as f:
+            f.write('#define CONFIG_MOD_SETTINGS_FILE '
+                    '"conf/wolfmqtt-conf.h"\n')
+        self.write("nested/conf/wolfmqtt-conf.h",
+                   "#define WOLFMQTT_CONF_ONE 1\n")
+        argv, opts = self.run_auto(
+            ["--auto-config"],
+            flags=["-imacros", autoconf, "-I",
+                   os.path.join(self.mod, "nested")])
+        self.assertIn("#define WOLFMQTT_CONF_ONE 1", opts)
+
+    def test_detection_stops_at_the_kconfig_named_header(self):
+        # The header the module's own Kconfig symbol names pulls Zephyr
+        # headers: detection settles on the synthesized route instead of
+        # falling through to another library's user_settings.h.
+        autoconf = os.path.join(self.build, "autoconf.h")
+        with open(autoconf, "w") as f:
+            f.write('#define CONFIG_MOD_SETTINGS_FILE "conf/mod_conf.h"\n')
+        self.write("nested/conf/mod_conf.h",
+                   "#include <zephyr/net/socket.h>\n"
+                   "#define MOD_NESTED 1\n")
+        self.write("inc/user_settings.h",
+                   "#define ENABLE_MQTT_TLS\n")
+        argv, opts = self.run_auto(
+            ["--auto-config", "--tls-macro", "ENABLE_MQTT_TLS",
+             "--dep-wolfssl", "auto"],
+            flags=["-imacros", autoconf,
+                   "-I", os.path.join(self.mod, "nested"),
+                   "-I", os.path.join(self.mod, "inc")])
+        self.assertIn(("--dep-wolfssl", "no"), list(zip(argv, argv[1:])))
+        self.assertNotIn("ENABLE_MQTT_TLS", opts)
+
+    def test_user_settings_with_kconfig_macro_only(self):
+        # --user-settings with only --kconfig-tls-macro: the capture's
+        # baseline excludes the forced headers, so the Kconfig symbol is
+        # the criterion -- on says yes, off says no.
+        stub = os.path.join(self.tmp.name, "stub-driver.py")
+        with open(stub, "w") as f:
+            f.write(f"#!{sys.executable}\n" + _STUB)
+        os.chmod(stub, 0o755)
+        settings = self.write("zephyr/user_settings.h",
+                              "#define HAVE_X 1\n")
+        for symbol, want in (("1", "yes"), ("0", "no")):
+            autoconf = os.path.join(self.build, "autoconf.h")
+            with open(autoconf, "w") as f:
+                f.write(f"#define CONFIG_MOD_TLS {symbol}\n")
+            compdb = self.write_compdb(
+                [("src/core.c", LIB)], flags=["-imacros", autoconf])
+            r = self.run_frontend(
+                "--compdb", compdb, "--driver", stub,
+                "--user-settings", settings, "--kconfig-tls-macro",
+                "CONFIG_MOD_TLS", "--dep-wolfssl", "auto")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            with open(os.path.join(self.tmp.name, "stub.argv")) as f:
+                argv = f.read().splitlines()
+            self.assertIn(("--dep-wolfssl", want), list(zip(argv,
+                                                            argv[1:])))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

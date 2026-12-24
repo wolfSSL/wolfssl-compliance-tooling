@@ -423,6 +423,71 @@ class TestAutoSettings(CompdbCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertIn("--tls-macro", r.stderr)
 
+    def test_database_includes_are_not_forwarded_without_auto_settings(self):
+        # A caller that names its own header keeps exactly the capture it
+        # asked for: the database's -I directories ride along only with
+        # --auto-settings, so an existing caller cannot get a different
+        # SBOM from them.
+        self.write("inc/user_settings.h", "#define ENABLE_MQTT_TLS\n")
+        self.write_db([("a.c", ["-Iinc"])])
+        r = self.run_port("--settings-h",
+                          os.path.join(self.d, "inc", "user_settings.h"))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("--include-dir", self.driver_argv())
+
+    def test_auto_settings_without_header_or_macro_fails(self):
+        # Neither a header nor any named macro: the dependency is
+        # unknown, and recording 'no' would say the build has TLS off.
+        self.write_db([("a.c", ["-Iinc"])])
+        r = self.run_port("--auto-settings", "--tls-macro",
+                          "ENABLE_MQTT_TLS", "--dep-wolfssl", "auto")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--dep-wolfssl yes or no", r.stderr)
+
+    def test_backend_macro_only_defaults_to_yes(self):
+        # A frontend with no TLS criterion (wolfHSM links wolfCrypt
+        # unless a backend replaces it): the module links wolfSSL by
+        # default, and only the backend on turns the dependency off.
+        self.write_db([("a.c", [])])
+        r = self.run_port("--auto-settings", "--backend-macro",
+                          "ENABLE_MQTT_CURL", "--dep-wolfssl", "auto")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual("yes", self.driver_pair("--dep-wolfssl"))
+        self.write_db([("a.c", ["-DENABLE_MQTT_CURL"])])
+        r = self.run_port("--auto-settings", "--backend-macro",
+                          "ENABLE_MQTT_CURL", "--dep-wolfssl", "auto")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual("no", self.driver_pair("--dep-wolfssl"))
+
+    def test_forced_headers_ride_with_the_capture(self):
+        # A settings header's #ifdef CONFIG_... blocks take the wrong
+        # branch when the build's -imacros autoconf.h is missing, so the
+        # forced headers reach both the inference and the driver.
+        autoconf = self.write("build/autoconf.h", "#define CONFIG_GATE 1\n")
+        self.write("inc/user_settings.h",
+                   "#ifdef CONFIG_GATE\n"
+                   "#define ENABLE_MQTT_TLS\n"
+                   "#endif\n")
+        rec = os.path.join(self.d, "hostcc-argv")
+        hostcc = os.path.join(self.d, "hostcc-rec")
+        with open(hostcc, "w") as f:
+            f.write("#!/bin/sh\n"
+                    "printf '%s\\n' \"$@\" > " + rec + "\n"
+                    "echo '#define ENABLE_MQTT_TLS 1'\n")
+        os.chmod(hostcc, 0o755)
+        self.write_db([("a.c", ["-imacros", autoconf, "-Iinc"])])
+        r = self.run_compdb("--name", "t", "--hostcc", hostcc,
+                            "--auto-settings", "--tls-macro",
+                            "ENABLE_MQTT_TLS", "--dep-wolfssl", "auto")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(rec) as f:
+            cap = f.read()
+        self.assertIn("-imacros", cap)
+        self.assertIn(autoconf, cap)
+        argv = self.driver_argv()
+        self.assertIn("--imacros", argv)
+        self.assertEqual(autoconf, argv[argv.index("--imacros") + 1])
+
     def test_failing_hostcc_reports_the_flag(self):
         bad = os.path.join(self.d, "hostcc-bad")
         with open(bad, "w") as f:

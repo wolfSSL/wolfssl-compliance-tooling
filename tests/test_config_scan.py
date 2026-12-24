@@ -122,6 +122,12 @@ class TestSettingsFileDefines(unittest.TestCase):
                                               names=["CONFIG_NOPE"]),
             [])
 
+    def test_symbols_pair_each_define_with_its_path(self):
+        self.assertEqual(
+            config_scan.settings_file_symbols(self.TEXT),
+            [("CONFIG_WOLFMQTT_SETTINGS_FILE", "samples/u.h"),
+             ("CONFIG_OTHER_SETTINGS_FILE", "other.h")])
+
 
 class TestDepOn(unittest.TestCase):
     def test_tls_without_backend_is_yes(self):
@@ -131,6 +137,15 @@ class TestDepOn(unittest.TestCase):
         self.assertEqual(config_scan.dep_on(True, True), "no")
         self.assertEqual(config_scan.dep_on(False, False), "no")
 
+    def test_without_a_tls_criterion_the_module_still_links(self):
+        # A frontend that names no TLS macro (the wolfHSM shape) has no
+        # way to say 'TLS on': the module links wolfSSL by default and
+        # only the backend turns it off.
+        self.assertEqual(config_scan.dep_on(False, False,
+                                            have_tls=False), "yes")
+        self.assertEqual(config_scan.dep_on(False, True,
+                                            have_tls=False), "no")
+
 
 class TestIsSystemInclude(unittest.TestCase):
     def test_system_prefixes(self):
@@ -138,6 +153,25 @@ class TestIsSystemInclude(unittest.TestCase):
         self.assertTrue(config_scan.is_system_include("/Library/x"))
         self.assertFalse(config_scan.is_system_include("/tmp/x"))
         self.assertFalse(config_scan.is_system_include("relative"))
+
+    def test_prefix_must_end_at_a_separator(self):
+        # /usrfoo is not under /usr, and a bare prefix match would call
+        # it a system directory.
+        self.assertFalse(config_scan.is_system_include("/usrfoo/x"))
+        self.assertFalse(config_scan.is_system_include("/Libraryfoo/x"))
+        self.assertTrue(config_scan.is_system_include("/usr"))
+
+    def test_root_is_never_a_system_directory(self):
+        # The build's own tree can live under a system-looking prefix
+        # (containers mount at /usr/src/app): with a root, nothing at or
+        # under it is skipped.
+        self.assertTrue(config_scan.is_system_include("/usr/src/app/inc"))
+        self.assertFalse(config_scan.is_system_include(
+            "/usr/src/app/inc", root="/usr/src/app"))
+        self.assertFalse(config_scan.is_system_include(
+            "/usr/src/app", root="/usr/src/app"))
+        self.assertFalse(config_scan.is_system_include(
+            "/tmp/x", root="/tmp"))
 
 
 class TestSettingsHeaderOk(unittest.TestCase):

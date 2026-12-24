@@ -194,8 +194,11 @@ class TestArduinoRoute(HeaderCase):
 class TestVisualStudioRoute(HeaderCase):
     def setUp(self):
         super().setUp()
-        self.write("src/mqtt_client.c", "")
-        self.write("src/mqtt_packet.c", "")
+        # The .vcxproj names src\... relative to the project's own
+        # directory (mplab/visp/), so the sources live there too: the
+        # fixture must not pass over paths that do not exist.
+        self.write("mplab/visp/src/mqtt_client.c", "")
+        self.write("mplab/visp/src/mqtt_packet.c", "")
         self.proj = self.write("mplab/visp/wolfmqtt.vcxproj", _VCXPROJ)
         self.conf = self.write("wolfmqtt/vs_settings.h",
                                "#define WOLFMQTT_PROPERTY_CB\n")
@@ -208,9 +211,68 @@ class TestVisualStudioRoute(HeaderCase):
     def test_vcxproj_sources_reach_the_driver(self):
         r = self.vs()
         self.assertEqual(r.returncode, 0, r.stderr)
+        # Full paths, not basenames: every source must exist where the
+        # project says it is.
         self.assertEqual(
-            sorted(os.path.basename(s) for s in self.srcs()),
-            ["mqtt_client.c", "mqtt_packet.c"])
+            sorted(self.srcs()),
+            sorted([os.path.join(self.d, "mplab", "visp", "src",
+                                 "mqtt_client.c"),
+                    os.path.join(self.d, "mplab", "visp", "src",
+                                 "mqtt_packet.c")]))
+        for s in self.srcs():
+            self.assertTrue(os.path.isfile(s), s)
+
+    def test_excluded_sources_are_dropped(self):
+        proj = self.write(
+            "mplab/visp/excl.vcxproj", """<?xml version="1.0"?>
+<Project DefaultTargets="Build">
+  <ItemGroup>
+    <ClCompile Include="src\\built.c" />
+    <ClCompile Include="src\\skipped.c">
+      <ExcludedFromBuild Condition="'$(Configuration)|$(Platform)'=='Release|x64'">true</ExcludedFromBuild>
+    </ClCompile>
+  </ItemGroup>
+</Project>
+""")
+        self.write("mplab/visp/src/built.c", "")
+        self.write("mplab/visp/src/skipped.c", "")
+        r = self.run_frontend(
+            "--vcxproj", proj,
+            "--settings-h", self.conf, "--cflags=-D_WIN32")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(
+            [os.path.basename(s) for s in self.srcs()], ["built.c"])
+        self.assertIn("excluded from", r.stderr)
+
+    def test_project_dir_macro_resolves_and_unknown_macros_reject(self):
+        proj = self.write(
+            "mplab/visp/macros.vcxproj", """<?xml version="1.0"?>
+<Project DefaultTargets="Build">
+  <ItemGroup>
+    <ClCompile Include="$(ProjectDir)src\\mqtt_client.c" />
+  </ItemGroup>
+</Project>
+""")
+        r = self.run_frontend("--vcxproj", proj, "--settings-h",
+                              self.conf, "--cflags=-D_WIN32")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(
+            [os.path.basename(s) for s in self.srcs()],
+            ["mqtt_client.c"])
+
+        bad = self.write(
+            "mplab/visp/bad.vcxproj", """<?xml version="1.0"?>
+<Project DefaultTargets="Build">
+  <ItemGroup>
+    <ClCompile Include="$(SolutionDir)src\\mqtt_client.c" />
+  </ItemGroup>
+</Project>
+""")
+        r = self.run_frontend("--vcxproj", bad, "--settings-h",
+                              self.conf)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("$(SolutionDir)", r.stderr)
+        self.assertIn("--srcs-file", r.stderr)
 
     def test_capture_inputs_reach_the_driver(self):
         r = self.vs()
