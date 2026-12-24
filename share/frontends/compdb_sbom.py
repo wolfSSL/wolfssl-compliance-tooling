@@ -22,11 +22,16 @@ compiler and runs the compilers the database names.
 of requiring the caller to name it: the forced `-include`/`-imacros` headers
 first, then the `-I`/`-isystem` directories in the order the compile commands
 list them (so a settings header that includes sdkconfig.h sees it), skipping
-system directories. The header and those directories are forwarded to the
-driver's capture, and with `--dep-wolfssl auto` the wolfSSL dependency is
-inferred by expanding the configuration through the host compiler:
-`--tls-macro` on and no `--backend-macro` on (a backend such as curl keeps
-the TLS macros and links its own library instead).
+system directories. The header, those directories, and the build's other
+forced headers (-imacros autoconf.h and friends, so #ifdef CONFIG_... blocks
+in the settings header take the build's branch) are forwarded to the driver's
+capture, and with `--dep-wolfssl auto` the wolfSSL dependency is inferred by
+expanding the configuration through the host compiler: `--tls-macro` on and no
+`--backend-macro` on (a backend such as curl keeps the TLS macros and links
+its own library instead). When detection finds neither a settings header nor
+any of the named macros, the run stops instead of silently recording
+`--dep-wolfssl no`. The database scan runs only with `--auto-settings`, so a
+caller that names its own header keeps exactly the capture it asked for.
 
 The extracted sources + defines are handed to the shared driver (sbom-driver),
 so the resulting CycloneDX 1.6 / SPDX 2.3 SBOM is identical in shape to the Make,
@@ -146,27 +151,32 @@ def option_pairs(tokens):
             i += 1
 
 
-def scan_entries(picked, args, root, detect):
+def scan_entries(picked, args, root):
     """Walk the selected compile commands and return
-    (settings_header_or_None, include_dirs).
+    (settings_header_or_None, include_dirs, forced_headers).
 
     include_dirs are the -I/-isystem directories in the order the commands
     list them, system directories dropped and duplicates kept out, so the
     driver's capture resolves a settings header's own #includes the same
     way the build did.
 
-    With detect, a settings header is looked for in the forced
-    -include/-imacros headers first, then in the include directories of
-    each command; the first acceptable candidate wins. A caller-named
-    --settings-header name is accepted on its own; a default basename
-    (user_settings.h) must also mention the product or a
-    --tls-macro/--backend-macro name in its text, so a user_settings.h
-    belonging to another library on the same include path is not picked
-    up."""
+    forced_headers are the -include/-imacros headers the commands force,
+    deduplicated in command order: a settings header's #ifdef CONFIG_...
+    blocks take the wrong branch when the build's autoconf.h is missing
+    from the capture, so they ride along with it.
+
+    A settings header is looked for in the forced -include/-imacros
+    headers first, then in the include directories of each command; the
+    first acceptable candidate wins. A caller-named --settings-header
+    name is accepted on its own; a default basename (user_settings.h)
+    must also mention the product or a --tls-macro/--backend-macro name
+    in its text, so a user_settings.h belonging to another library on the
+    same include path is not picked up."""
     names = set(args.settings_header)
     hints = [args.name.upper()]
     hints += [m.upper() for m in args.tls_macro + args.backend_macro]
     inc_dirs = []
+    forced = []
     seen = set()
     settings = None
     for _fpath, entry in picked:
@@ -179,20 +189,24 @@ def scan_entries(picked, args, root, detect):
                 inc = arg if os.path.isabs(arg) else os.path.join(directory, arg)
                 inc = os.path.abspath(inc)
                 entry_includes.append(inc)
-                if is_system_include(inc) or inc in seen:
+                if is_system_include(inc, root) or inc in seen:
                     continue
                 seen.add(inc)
                 inc_dirs.append(inc)
-            elif opt in ('-include', '-imacros') and detect \
-                    and settings is None:
+            elif opt in ('-include', '-imacros'):
                 path = (arg if os.path.isabs(arg)
                         else os.path.join(directory, arg))
-                if os.path.isfile(path) and settings_header_ok(
+                if not os.path.isfile(path):
+                    continue
+                path = os.path.abspath(path)
+                if path not in forced:
+                    forced.append(path)
+                if settings is None and settings_header_ok(
                         path, names, hints):
-                    settings = os.path.abspath(path)
-        if settings is None and detect:
+                    settings = path
+        if settings is None:
             for inc in entry_includes:
-                if is_system_include(inc):
+                if is_system_include(inc, root):
                     continue
                 for base in sorted(names | set(DEFAULT_SETTINGS_HEADERS)):
                     path = os.path.join(inc, base)
@@ -202,7 +216,7 @@ def scan_entries(picked, args, root, detect):
                         break
                 if settings:
                     break
-    return settings, inc_dirs
+    return settings, inc_dirs, forced
 
 
 def main():
@@ -424,15 +438,35 @@ def main():
     # command, so a -U in one file must not cancel a -D in another the way
     # the database happens to order them. --options-h replaces the -D
     # capture, so it short-circuits both.
+    # The database scan only runs with --auto-settings: a caller that
+    # names its own header keeps exactly the capture it asked for, and
+    # cannot get a different SBOM from the database's -I directories.
     settings = args.settings_h
-    cap_includes = []
-    if not args.options_h:
-        detect = bool(args.auto_settings) and not args.settings_h
-        detected, cap_includes = scan_entries(
-            picked, args, args.root or os.getcwd(), detect)
+    cap_includes, forced_headers = [], []
+    if args.auto_settings and not args.options_h:
+        detected, cap_includes, forced_headers = scan_entries(
+            picked, args, args.root or os.getcwd())
         if settings is None:
             settings = detected
     cap_defs = ['-D' + d for d in defines]
+
+    # The one include list the inference expands and the driver records,
+    # in one order: the caller's --include-dir first (an existing
+    # caller's order is preserved), then the database's -I/-isystem
+    # directories, the settings header's own directory and --root. A
+    # --print-only 'yes' and the real run therefore resolve the same
+    # headers.
+    cap_incs = list(args.include_dir)
+    if args.auto_settings and not args.options_h:
+        for inc in cap_includes:
+            if inc not in cap_incs:
+                cap_incs.append(inc)
+        if settings:
+            for extra in (os.path.dirname(os.path.abspath(settings)),
+                          os.path.abspath(args.root) if args.root
+                          else None):
+                if extra and extra not in cap_incs:
+                    cap_incs.append(extra)
 
     dep_wolfssl = args.dep_wolfssl
     if infer:
@@ -443,16 +477,16 @@ def main():
             text = read_text(args.options_h)
             tls = any(macro_on(text, m) for m in args.tls_macro)
             backend = any(macro_on(text, m) for m in args.backend_macro)
-            dep_wolfssl = dep_on(tls, backend)
+            dep_wolfssl = dep_on(tls, backend,
+                                 have_tls=bool(args.tls_macro))
         else:
-            incs = cap_includes + list(args.include_dir)
+            hostcc = args.hostcc or os.environ.get('HOSTCC') or 'cc'
             if settings:
-                incs.append(os.path.dirname(os.path.abspath(settings)))
-                if args.root:
-                    incs.append(os.path.abspath(args.root))
-                hostcc = args.hostcc or os.environ.get('HOSTCC') or 'cc'
                 try:
-                    dump = preprocess(hostcc, incs, cap_defs, settings)
+                    dump = preprocess(
+                        hostcc, cap_incs, cap_defs, settings,
+                        imacros=[f for f in forced_headers
+                                 if f != settings])
                 except ConfigScanError as e:
                     sys.exit(f"ERROR: {e}")
                 tls = any(dump_on(dump, m) for m in args.tls_macro)
@@ -461,7 +495,33 @@ def main():
                 tls = any(flag_on(cap_defs, m) for m in args.tls_macro)
                 backend = any(flag_on(cap_defs, m)
                               for m in args.backend_macro)
-            dep_wolfssl = dep_on(tls, backend)
+                if args.auto_settings and args.tls_macro \
+                        and not (tls or backend):
+                    # A TLS criterion was named, no header was found, and
+                    # the build never mentions the named macros: the TLS
+                    # state is unknown, and 'no' would silently record it
+                    # as a build with TLS off. A macro the build mentions
+                    # but nets off (a later -U or =0) is a decision, not
+                    # an unknown -- so the mention check reads the raw
+                    # commands, not the merged net defines, where an -U
+                    # leaves no trace. With no TLS criterion at all the
+                    # module links wolfSSL by default (dep_on's rule),
+                    # which is a decision, not an unknown.
+                    mentioned = set()
+                    for _f, entry in picked:
+                        for opt, arg in option_pairs(entry_tokens(entry)):
+                            if opt in ('-D', '-U') and arg:
+                                mentioned.add(arg.partition('=')[0])
+                    if not any(m in mentioned for m
+                               in args.tls_macro + args.backend_macro):
+                        sys.exit(
+                            "ERROR: --auto-settings found no settings "
+                            "header and no --tls-macro/--backend-macro "
+                            "macro in the build's defines; the wolfSSL "
+                            "dependency is unknown. Pass --dep-wolfssl "
+                            "yes or no.")
+            dep_wolfssl = dep_on(tls, backend,
+                                 have_tls=bool(args.tls_macro))
 
     if args.print_only:
         print(f"# {len(srcs)} sources ({len(included)} included), "
@@ -524,8 +584,11 @@ def main():
                       ('--spdx-out', args.spdx_out)):
         if val:
             cmd += [flag, val]
-    for inc in cap_includes + list(args.include_dir):
+    for inc in cap_incs:
         cmd += ['--include-dir', inc]
+    for m in forced_headers:
+        if m != settings:
+            cmd += ['--imacros', m]
     for dv in args.dep_version:
         cmd += ['--dep-version', dv]
 
