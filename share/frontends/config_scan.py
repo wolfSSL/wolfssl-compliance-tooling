@@ -115,27 +115,34 @@ def macro_on(text, name):
 
     A text scan, not a preprocessor scan: a define under an inactive #if
     still matches. Dependency inference therefore uses preprocess() and
-    dump_on(); this is only for proof from forced headers such as
-    autoconf.h and from pre-expanded options headers."""
+    dump_on(); this is only for proof from what a preprocessor cannot
+    vouch for -- the flat, generated Kconfig symbols in forced headers
+    such as autoconf.h, headers that include Zephyr headers and must
+    never reach the host compiler, and pre-expanded options headers."""
     for _got, val in _define_parts(text, name=name):
         if val.strip().strip('"') not in ("0", "n"):
             return True
     return False
 
 
-def settings_file_defines(text, names=None):
-    """Values of every literal '#define NAME "path"' whose name ends in
-    _SETTINGS_FILE - the Kconfig convention for pointing at a settings
-    header (CONFIG_WOLFMQTT_SETTINGS_FILE and friends). When names is
-    given, only those macro names match."""
+def settings_file_symbols(text):
+    """(macro name, path) pairs for every literal '#define NAME "path"'
+    whose name ends in _SETTINGS_FILE - the Kconfig convention for
+    pointing at a settings header (CONFIG_WOLFMQTT_SETTINGS_FILE and
+    friends)."""
     out = []
     for got, val in _define_parts(text, suffix="_SETTINGS_FILE"):
-        if names is not None and got not in names:
-            continue
         val = val.strip()
         if len(val) >= 2 and val[0] == '"' and val.endswith('"'):
-            out.append(val[1:-1])
+            out.append((got, val[1:-1]))
     return out
+
+
+def settings_file_defines(text, names=None):
+    """Values of every literal '#define NAME "path"' whose name ends in
+    _SETTINGS_FILE. When names is given, only those macro names match."""
+    return [val for got, val in settings_file_symbols(text)
+            if names is None or got in names]
 
 
 def dump_on(dump, name):
@@ -177,15 +184,21 @@ def flag_on(tokens, name):
     return on
 
 
-def preprocess(hostcc, include_dirs, define_tokens, header=None):
+def preprocess(hostcc, include_dirs, define_tokens, header=None,
+               imacros=()):
     """Expand one empty translation unit through 'hostcc -dM -E' and
     return the dump. The command mirrors sbom-driver's macro capture:
-    -I directories, then the -D/-U tokens, then -include of the settings
-    header, so inference and recording see the same configuration."""
+    -I directories, then the -D/-U tokens, then the -imacros headers the
+    build forces (autoconf.h and friends: a settings header's #ifdef
+    CONFIG_... blocks take the wrong branch without them), then
+    -include of the settings header, so inference and recording see the
+    same configuration."""
     cmd = [hostcc, "-dM", "-E", "-DWOLFSSL_USER_SETTINGS"]
     for inc in include_dirs:
         cmd += ["-I", inc]
     cmd.extend(define_tokens)
+    for m in imacros:
+        cmd += ["-imacros", m]
     if header:
         cmd += ["-include", header]
     cmd += ["-x", "c", os.devnull]
@@ -200,15 +213,33 @@ def preprocess(hostcc, include_dirs, define_tokens, header=None):
     return r.stdout
 
 
-def dep_on(tls, backend):
+def dep_on(tls, backend, have_tls=True):
     """The --dep-wolfssl value for a configuration. A backend such as
     curl keeps the TLS macros and links its own library instead, so a
-    configuration with a backend on references no wolfSSL symbol."""
+    configuration with a backend on references no wolfSSL symbol.
+
+    have_tls says whether the caller named any TLS criterion at all. A
+    frontend that only knows backends (wolfHSM links wolfCrypt unless
+    WOLFHSM_CFG_NO_CRYPTO is set) has no TLS macro to look for, so the
+    module links wolfSSL by default and only a backend on turns the
+    dependency off."""
+    if not have_tls:
+        return "no" if backend else "yes"
     return "yes" if tls and not backend else "no"
 
 
-def is_system_include(path):
-    return path.startswith(SYSTEM_PREFIXES)
+def is_system_include(path, root=None):
+    """True when path is a system include directory the host compiler
+    finds on its own. The prefix must end at a path separator, so
+    '/usrfoo' is not a system directory, and nothing at or under root is
+    one: a container build that lives under /usr/src still has headers
+    of its own there that the capture must see."""
+    if root:
+        rp, rr = os.path.realpath(path), os.path.realpath(root)
+        if rp == rr or rp.startswith(rr + os.sep):
+            return False
+    return any(path == p or path.startswith(p + os.sep)
+               for p in SYSTEM_PREFIXES)
 
 
 def settings_header_ok(path, explicit_names, hints):

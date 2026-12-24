@@ -378,7 +378,8 @@ def parse_cflags(toks):
     return defs, incs
 
 
-def capture_macros(hostcc, toks, settings_h="", include_dirs=()):
+def capture_macros(hostcc, toks, settings_h="", include_dirs=(),
+                   imacros=()):
     """Expand a build configuration through the host compiler's -dM -E.
 
     The capture must see BOTH inputs that determine the configuration:
@@ -388,6 +389,11 @@ def capture_macros(hostcc, toks, settings_h="", include_dirs=()):
         cancels an earlier ``-D`` of the same name as the build did, and
       * the settings header those tokens are interpreted by, reached via
         ``-include``.
+
+    ``imacros`` are the headers the build forces with ``-imacros`` (a
+    generated ``autoconf.h`` and friends): a settings header's
+    ``#ifdef CONFIG_...`` blocks take the wrong branch when they are
+    missing from the capture.
 
     Feeding only one of them yields a confident, well-formed, wrong document.
     With no ``-include``, the compiler reads an empty translation unit and the
@@ -408,6 +414,8 @@ def capture_macros(hostcc, toks, settings_h="", include_dirs=()):
         incs += ["-I", d]
 
     cmd = [hostcc, "-dM", "-E", "-DWOLFSSL_USER_SETTINGS", *incs, *defs]
+    for m in imacros:
+        cmd += ["-imacros", m]
     if settings_h:
         cmd += ["-include", settings_h]
     cmd += ["-x", "c", os.devnull]
@@ -501,6 +509,11 @@ def main():
                      help="Build CFLAGS one token per line, with no quoting "
                           "or escaping. Surrounding whitespace and blank lines "
                           "are dropped. Otherwise the same as --cflags.")
+    ap.add_argument("--imacros", action="append", default=[],
+                    help="A header the build forces with -imacros (a "
+                         "generated autoconf.h and friends), preprocessed "
+                         "before --settings-h. Repeatable; only feeds the "
+                         "--cflags capture.")
     ap.add_argument("--settings-h", default="",
                     help="Settings header -include'd during the CFLAGS "
                          "capture, so macros the header derives from the -D "
@@ -699,7 +712,8 @@ def main():
                 defines_text = capture_macros(
                     args.hostcc, toks,
                     settings_h=args.settings_h,
-                    include_dirs=args.include_dir)
+                    include_dirs=args.include_dir,
+                    imacros=args.imacros)
             else:
                 sys.exit("ERROR: pass one of --cflags-file, --cflags, "
                          "--options-h, --user-settings, or --source-only.")
